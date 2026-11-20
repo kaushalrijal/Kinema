@@ -4,9 +4,10 @@ import React, { useEffect, useState, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import Card from "@/components/ui/cards/card";
-import { Play } from "lucide-react";
 import PlayButton from "@/components/ui/PlayButton";
+import KinemaVideoPlayer from "@/components/player/KinemaVideoPlayer";
 import { Show, Movie, SimilarResponse } from "@/types";
+import { getSeriesStreamingProviders } from "@/lib/streamingProviders";
 
 // Assuming you have a type definition for Series data, or use `any` for now
 // import type { SeriesData } from "./types";
@@ -25,26 +26,21 @@ export default function SeriesDetailClient({
     series.seasons?.find((s) => s.season_number > 0)?.season_number || 1
   );
   const [selectedEpisode, setSelectedEpisode] = useState(1);
-  const [selectedServer, setSelectedServer] = useState(1);
+  const [selectedServer, setSelectedServer] = useState(0);
   const [playerVisible, setPlayerVisible] = useState(false);
   const isMounted = useRef(false);
 
-  // Example servers - you may want to fetch these or manage differently
-  const servers = [
-    {
-      name: "VidSrc",
-      url: `https://vidsrc.to/embed/tv?tmdb=${series.id}&season=${selectedSeason}&episode=${selectedEpisode}`,
-    },
-    {
-      name: "Superembed",
-      url: `https://multiembed.mov/?video_id=${series.id}&tmdb=1&s=${selectedSeason}&e=${selectedEpisode}`,
-    },
-    {
-      name: "SmashyStream",
-      url: `https://embed.smashystream.com/playere.php?tmdb=${series.id}&season=${selectedSeason}&episode=${selectedEpisode}`,
-    },
-    // Add more servers as needed
-  ];
+  const servers = getSeriesStreamingProviders(
+    series.id,
+    selectedSeason,
+    selectedEpisode
+  );
+  const selectedProvider = servers[selectedServer];
+  const posterUrl = series.backdrop_path
+    ? `https://image.tmdb.org/t/p/original/${series.backdrop_path}`
+    : series.poster_path
+      ? `https://image.tmdb.org/t/p/original/${series.poster_path}`
+      : undefined;
 
   // Effect to update document title (optional, but good for UX)
   useEffect(() => {
@@ -73,11 +69,11 @@ export default function SeriesDetailClient({
             </div>
           )}
           {playerVisible && (
-            <iframe
-              src={servers[selectedServer].url}
-              allowFullScreen
+            <KinemaVideoPlayer
+              key={selectedProvider.streamEndpoint}
+              posterUrl={posterUrl}
+              sourceEndpoint={selectedProvider.streamEndpoint}
               title={`${series.name} Season ${selectedSeason} Episode ${selectedEpisode}`}
-              className="w-full h-full"
             />
           )}
         </div>
@@ -88,7 +84,10 @@ export default function SeriesDetailClient({
         <div className="flex flex-col gap-6 sm:gap-8 items-center justify-center w-full text-center">
           {/* Server Selection */}
           <div className="flex flex-col items-center justify-center w-full sm:w-auto">
-            <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-darktext">Select Server</h3> {/* Changed to h3 and smaller margin */}
+            <h3 className="text-lg font-semibold mb-2 text-gray-900 dark:text-darktext">Player Source</h3>
+            <p className="mb-3 text-sm text-gray-900 dark:text-darktext">
+              Using Kinema Player as the current playback source.
+            </p>
             <div className="flex flex-wrap gap-4">
               {servers.map((server, i) => (
                 <button
@@ -97,9 +96,10 @@ export default function SeriesDetailClient({
                     setSelectedServer(i);
                     setPlayerVisible(true); // Auto-play on server change
                   }}
+                  aria-label={`Use ${server.name}`}
                   className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${selectedServer === i ? 'bg-lightprimary dark:bg-darkprimary text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-900 dark:text-gray-200 hover:bg-gray-300 dark:hover:bg-gray-600'}`}
                 >
-                  {`Server ${i + 1}`}
+                  {server.name}
                 </button>
               ))}
             </div>
@@ -244,4 +244,4 @@ export default function SeriesDetailClient({
       )}
     </div>
   );
-} 
+}

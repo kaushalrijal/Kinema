@@ -24,6 +24,8 @@ import Warning from "@/components/ui/feedback/warning";
 import Card from "@/components/ui/cards/card";
 import Link from "next/link";
 import Recommendations from "./recommendations";
+import KinemaVideoPlayer from "@/components/player/KinemaVideoPlayer";
+import { getSeriesStreamingProviders } from "@/lib/streamingProviders";
 
 const subdetails = [
   { title: "Released", detail: "2008-01-20" },
@@ -47,24 +49,8 @@ const Series = ({ props }) => {
 
   const [recoms, setRecoms] = useState<SimilarResponse | null>(null);
 
-  const servers = [
-    {
-      name: "VidSrc1",
-      url: `https://vidsrc.to/embed/tv?tmdb=${props.id}&season=${selectedSeason}&episode=${episode}`,
-    },
-    {
-      name: "VidSrc2",
-      url: `https://vidsrc.xyz/embed/tv?tmdb=${props.id}&season=${selectedSeason}&episode=${episode}`,
-    },
-    {
-      name: "Superembed",
-      url: `https://multiembed.mov/directstream.php?video_id=${props.id}&tmdb=1&s=${selectedSeason}&e=${episode}`,
-    },
-    {
-      name: "Smashystream",
-      url: `https://embed.smashystream.com/playere.php?tmdb=${props.id}&season=${selectedSeason}&episode=${episode}`,
-    },
-  ];
+  const servers = getSeriesStreamingProviders(props.id, selectedSeason, episode);
+  const selectedProvider = servers[selectedServer];
 
   const [visible, setVisible] = useState(false);
   useEffect(() => {
@@ -136,14 +122,16 @@ const Series = ({ props }) => {
             className="md:w-full h-full md:h-auto object-cover absolute z-0 top-0 left-0"
             unoptimized
           ></Image>
-          <iframe
-            src={servers[selectedServer].url}
-            className={`w-full h-full z-40 object-contain ${
-              visible ? "block" : "hidden"
-            }`}
-            allow="fullscreen"
-            referrerPolicy="origin"
-          />
+          {visible && (
+            <div className="absolute inset-0 z-40">
+              <KinemaVideoPlayer
+                key={selectedProvider.streamEndpoint}
+                posterUrl={`https://www.themoviedb.org/t/p/original/${movie.backdrop_path}`}
+                sourceEndpoint={selectedProvider.streamEndpoint}
+                title={`${movie.name} Season ${selectedSeason} Episode ${episode}`}
+              />
+            </div>
+          )}
           <Image
             src="/play.png"
             alt="play icon"
@@ -168,12 +156,15 @@ const Series = ({ props }) => {
                   className={`flex items-center justify-center border-2 p-2 rounded-md gap-4 border-primary text-${
                     selectedServer === i ? "white" : "primary"
                   } bg-${selectedServer === i ? "primary" : ""} cursor-pointer`}
-                  key={server.url}
-                  onClick={() => setSelectedServer(i)}
+                  key={server.streamEndpoint}
+                  onClick={() => {
+                    setSelectedServer(i);
+                    setVisible(true);
+                  }}
                 >
                   <Play></Play>
                   <div className="flex flex-col text-black dark:text-white">
-                    Server <span>{server.name}</span>
+                    Player <span>{server.name}</span>
                   </div>
                 </div>
               );

@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import Image from "next/image";
 import SubDetails from "./subdetails";
+import KinemaVideoPlayer from "@/components/player/KinemaVideoPlayer";
+import { getMovieStreamingProviders } from "@/lib/streamingProviders";
 
 const subdetails = [
   { title: "Year", detail: "1994-09-23" },
@@ -86,6 +88,9 @@ const data = [
 
 const Movie = () => {
   const [visible, setVisible] = useState(false);
+  const servers = getMovieStreamingProviders(278);
+  const selectedProvider = servers[0];
+
   return (
     <div className="bg-lightbg dark:bg-darkbg">
       <div className="w-full h-60 md:h-96 flex items-center justify-center bg-lightprimary p-0 relative overflow-hidden">
@@ -97,11 +102,15 @@ const Movie = () => {
           className="md:w-full h-full md:h-auto object-cover absolute z-0 top-0 left-0"
           unoptimized
         ></Image>
-        <iframe
-          src="https://vidsrc.to/embed/movie/tt0111161"
-          className={`w-full h-full z-50 ${visible ? "block" : "hidden"}`}
-          allow="fullscreen"
-        />
+        {visible && (
+          <div className="absolute inset-0 z-50">
+            <KinemaVideoPlayer
+              posterUrl="/movieBackground.png"
+              sourceEndpoint={selectedProvider.streamEndpoint}
+              title="Movie Player"
+            />
+          </div>
+        )}
         <Image
           src="/play.png"
           alt="play icon"
@@ -116,7 +125,7 @@ const Movie = () => {
           unoptimized
         ></Image>
       </div>
-      <div>Server</div>
+      <div>Player Source: {servers[0].name}</div>
       <div className="flex flex-col-reverse md:flex-row p-6 py-8 gap-6">
         <div className="hidden md:flex basis-1/4">
           <Image
