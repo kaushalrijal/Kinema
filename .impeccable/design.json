@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-23T00:00:00.000Z",
+  "title": "Design System: Kinema",
+  "extensions": {
+    "colorMeta": {
+      "action-blue": { "role": "primary", "displayName": "Action Blue", "canonical": "#2563eb", "tonalRamp": ["#0b1b3a", "#122e66", "#1a4399", "#2157cc", "#2563eb", "#5b8df2", "#9dbdf8", "#dbe7fd"] },
+      "action-blue-dark": { "role": "primary", "displayName": "Action Blue (dark)", "canonical": "#3b82f6", "tonalRamp": ["#0b1b3a", "#122e66", "#1a4399", "#2563eb", "#3b82f6", "#6ea3f9", "#a8c8fb", "#e0ecfd"] },
+      "paper-light": { "role": "neutral", "displayName": "Paper Stock", "canonical": "#faf9f7", "tonalRamp": ["#1a1a19", "#343432", "#55544f", "#7d7b75", "#a6a49e", "#cfcdc7", "#e8e6e1", "#faf9f7"] },
+      "paper-dark": { "role": "neutral", "displayName": "Film Black", "canonical": "#0a0a0a", "tonalRamp": ["#0a0a0a", "#1c1c1c", "#2e2e2e", "#454545", "#666666", "#8f8f8f", "#c4c4c4", "#f5f5f5"] },
+      "cell-light": { "role": "neutral", "displayName": "White Cell", "canonical": "#ffffff", "tonalRamp": ["#1a1a1a", "#333333", "#555555", "#7d7d7d", "#a8a8a8", "#d1d1d1", "#ebebeb", "#ffffff"] },
+      "cell-dark": { "role": "neutral", "displayName": "Near-Black Cell", "canonical": "#111111", "tonalRamp": ["#111111", "#202020", "#323232", "#4a4a4a", "#6b6b6b", "#949494", "#c7c7c7", "#f2f2f2"] },
+      "ink-light": { "role": "neutral", "displayName": "Ink", "canonical": "#111111", "tonalRamp": ["#111111", "#202020", "#323232", "#4a4a4a", "#6b6b6b", "#949494", "#c7c7c7", "#f2f2f2"] },
+      "ink-dark": { "role": "neutral", "displayName": "Chalk", "canonical": "#f0f0f0", "tonalRamp": ["#111111", "#222222", "#3a3a3a", "#585858", "#7d7d7d", "#a6a6a6", "#d0d0d0", "#f0f0f0"] }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display Caps", "purpose": "Page and hero titles only; uppercase Archivo Black at 0.95 line-height." },
+      "section-title": { "displayName": "Section Title", "purpose": "Rail and related-content headings with a thin perf band above." },
+      "body": { "displayName": "Body", "purpose": "Overviews, metadata and form text in Poppins." },
+      "label": { "displayName": "Label", "purpose": "Badges, buttons, nav, chips and menu headers: bold uppercase tracked." }
+    },
+    "shadows": [
+      { "name": "hard-sheet", "value": "4px 4px 0 0 rgba(0,0,0,0.65)", "purpose": "Floating player menus and mobile nav dropdown sheets." },
+      { "name": "hard-chip", "value": "3px 3px 0 0 rgba(0,0,0,0.6)", "purpose": "Tap-to-unmute chip over video." }
+    ],
+    "motion": [
+      { "name": "ease-out-quint", "value": "cubic-bezier(0.22, 1, 0.36, 1)", "purpose": "Carousel scroll hint drift; disabled under prefers-reduced-motion." },
+      { "name": "controls-fade", "value": "200ms ease", "purpose": "Player controls and chip opacity/translate transitions." },
+      { "name": "state-color", "value": "150ms linear", "purpose": "Button and card frame hover/focus color changes." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one action on a surface: Watch now, Try again, search submit, idle play.",
+      "html": "<button class=\"ds-btn-primary\">Watch now</button>",
+      "css": ".ds-btn-primary { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:2px solid #2563eb; border-radius:2px; background:#2563eb; color:#ffffff; padding:10px 20px; font-family:Poppins,system-ui,sans-serif; font-size:14px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; cursor:pointer; transition:background-color 150ms linear,border-color 150ms linear; } .ds-btn-primary:hover { background:#1d4ed8; border-color:#1d4ed8; } .ds-btn-primary:focus-visible { outline:none; box-shadow:0 0 0 2px #faf9f7, 0 0 0 4px #2563eb; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Ink-outline control that inverts on hover; selected state fills Action Blue.",
+      "html": "<button class=\"ds-btn-secondary\" aria-pressed=\"false\">Filters</button>",
+      "css": ".ds-btn-secondary { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:2px solid #111111; border-radius:2px; background:transparent; color:#111111; padding:10px 20px; font-family:Poppins,system-ui,sans-serif; font-size:14px; font-weight:700; letter-spacing:0.12em; text-transform:uppercase; cursor:pointer; transition:background-color 150ms linear,color 150ms linear; } .ds-btn-secondary:hover { background:#111111; color:#faf9f7; } .ds-btn-secondary[aria-pressed=\"true\"] { border-color:#2563eb; background:#2563eb; color:#ffffff; } .ds-btn-secondary:focus-visible { outline:none; box-shadow:0 0 0 2px #faf9f7, 0 0 0 4px #2563eb; }"
+    },
+    {
+      "name": "Badge",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Hard-framed meta chip for year, rating, media type and player chips.",
+      "html": "<span class=\"ds-badge\">2026</span>",
+      "css": ".ds-badge { display:inline-flex; align-items:center; border:2px solid #111111; border-radius:2px; background:#ffffff; color:#111111; padding:2px 8px; font-family:Poppins,system-ui,sans-serif; font-size:11px; font-weight:700; letter-spacing:0.12em; line-height:1.4; text-transform:uppercase; }"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Ink-framed cell input for search, filters and season/episode selects.",
+      "html": "<input class=\"ds-field\" type=\"text\" placeholder=\"Search movies or shows…\" aria-label=\"Search movies and shows\" />",
+      "css": ".ds-field { width:100%; box-sizing:border-box; border:2px solid #111111; border-radius:2px; background:#ffffff; color:#111111; padding:8px 12px; font-family:Poppins,system-ui,sans-serif; font-size:14px; line-height:1.6; } .ds-field::placeholder { color:#4a4a4a; } .ds-field:focus { outline:none; box-shadow:0 0 0 2px #faf9f7, 0 0 0 4px #2563eb; }"
+    },
+    {
+      "name": "Poster Card",
+      "kind": "card",
+      "refersTo": "poster-card",
+      "description": "2:3 film cell with hard ink frame, untouched artwork and a caption on paper.",
+      "html": "<a class=\"ds-card\" href=\"#\"><div class=\"ds-card-cell\"><img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='300'%3E%3Crect width='200' height='300' fill='%232563eb'/%3E%3C/svg%3E\" alt=\"\" /><span class=\"ds-card-play\"><svg width=\"26\" height=\"26\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z\"/></svg></span></div><div class=\"ds-card-caption\"><h3>Fight Club</h3><div><span>1999</span><span class=\"ds-card-rating\">★ 8.4</span></div></div></a>",
+      "css": ".ds-card { display:block; text-decoration:none; color:#111111; border-radius:2px; } .ds-card:focus-visible { outline:none; box-shadow:0 0 0 2px #faf9f7, 0 0 0 4px #2563eb; } .ds-card-cell { position:relative; aspect-ratio:2/3; overflow:hidden; border:2px solid #111111; border-radius:2px; background:#ffffff; transition:border-color 150ms linear; } .ds-card:hover .ds-card-cell, .ds-card:focus-visible .ds-card-cell { border-color:#2563eb; } .ds-card-cell img { width:100%; height:100%; object-fit:cover; display:block; } .ds-card-play { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; opacity:0; transition:opacity 200ms ease; } .ds-card-play > svg { box-sizing:content-box; padding:10px; width:28px; height:28px; border:2px solid #2563eb; border-radius:2px; background:#2563eb; color:#ffffff; } .ds-card:hover .ds-card-play, .ds-card:focus-visible .ds-card-play { opacity:1; } .ds-card-caption { padding-top:10px; } .ds-card-caption h3 { margin:0; font-family:Poppins,system-ui,sans-serif; font-size:14px; font-weight:600; line-height:1.35; } .ds-card:hover h3 { text-decoration:underline; text-decoration-thickness:2px; text-underline-offset:2px; } .ds-card-caption > div { display:flex; justify-content:space-between; margin-top:4px; font-family:Poppins,system-ui,sans-serif; font-size:12px; color:#4a4a4a; } .ds-card-rating { color:#111111; font-weight:600; }"
+    },
+    {
+      "name": "Film Rail",
+      "kind": "custom",
+      "description": "The mark's perforated band used as a real divider; full, thin and dash variants.",
+      "html": "<div class=\"ds-rail\" role=\"presentation\"></div>",
+      "css": ".ds-rail { height:22px; background-color:#111111; background-image:repeating-linear-gradient(90deg,#faf9f7 0 10px,transparent 10px 26px); background-size:100% 10px; background-position:center; background-repeat:no-repeat; }"
+    },
+    {
+      "name": "Player Control Bar",
+      "kind": "custom",
+      "description": "Film-black control strip with perf rail, blue progress fill and hard-framed text buttons.",
+      "html": "<div class=\"ds-player\"><div class=\"ds-player-rail\"></div><div class=\"ds-player-bar\"><div class=\"ds-player-track\"><div class=\"ds-player-fill\"></div></div><div class=\"ds-player-row\"><span class=\"ds-player-time\">0:04 / 2:19:08</span><span class=\"ds-player-spacer\"></span><button class=\"ds-player-btn\">AUTO</button><button class=\"ds-player-icon\" aria-label=\"Fullscreen\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 9V4h5\"/><path d=\"M20 9V4h-5\"/><path d=\"M4 15v5h5\"/><path d=\"M20 15v5h-5\"/></svg></button></div></div></div>",
+      "css": ".ds-player { width:100%; max-width:560px; border:2px solid #f0f0f0; border-radius:2px; background:#0a0a0a; color:#ffffff; overflow:hidden; font-family:Poppins,system-ui,sans-serif; } .ds-player-rail { height:10px; background-color:#0a0a0a; background-image:repeating-linear-gradient(90deg,rgba(255,255,255,0.85) 0 6px,transparent 6px 18px); background-size:100% 5px; background-position:center; background-repeat:no-repeat; } .ds-player-bar { padding:6px 12px 10px; background:rgba(10,10,10,0.95); } .ds-player-track { height:6px; border-radius:1px; background:rgba(255,255,255,0.25); margin-bottom:10px; overflow:hidden; } .ds-player-fill { width:22%; height:100%; background:#3b82f6; } .ds-player-row { display:flex; align-items:center; gap:8px; } .ds-player-time { font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; } .ds-player-spacer { flex:1; } .ds-player-btn, .ds-player-icon { display:inline-flex; align-items:center; justify-content:center; height:32px; border-radius:2px; border:0; background:transparent; color:#ffffff; cursor:pointer; transition:background-color 150ms linear; } .ds-player-btn { padding:0 6px; font-family:Poppins,system-ui,sans-serif; font-size:11px; font-weight:700; letter-spacing:0.06em; text-transform:uppercase; } .ds-player-icon { width:32px; } .ds-player-btn:hover, .ds-player-icon:hover { background:rgba(255,255,255,0.15); } .ds-player-btn:focus-visible, .ds-player-icon:focus-visible { outline:none; box-shadow:0 0 0 2px #0a0a0a, 0 0 0 4px #ffffff; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Film Strip",
+    "overview": "Kinema takes its structure from the wordmark in public/K/: each letter sits in its own white cell, framed by heavy ink, with a perforated rail above and below. The interface is that strip enlarged to page scale. Rails are real dividers, artwork sits inside hard 2px cells, and headings are set in the heavy grotesque caps of the mark. Nothing floats on rounded cards or gradient scrims; the page reads like a well-kept reel of film.\n\nThe world has two polarities of one mark. In light mode, ink structure sits on warm paper stock with white cells. In dark mode the mark inverts: film-black ground, near-black cells framed in white, a white rail with dark perforations. Both modes share a single action blue, used only where the visitor can act — never as decoration.\n\nDensity is editorial: generous page gutters, posters in a calm responsive grid, metadata quiet in small tracked caps. Depth is flat and structural; frames, rails and hard offset shadows do the work that blur and elevation usually do. The custom player is the screen as a film cell: always film-black and white inside its frame in either theme, with a perf rail along the control bar.",
+    "keyCharacteristics": [
+      "Film-strip geometry: perforated rails, hard 2px frames, 2px corners.",
+      "Polarity, not a filter: light is ink-on-paper; dark is white-cells-on-film-black.",
+      "One action blue, reserved for play, primary action, progress, focus and active state.",
+      "Archivo Black caps for titles, Poppins for reading, tracked uppercase for labels.",
+      "Flat surfaces with hard edges and hard offset shadows; no soft elevation.",
+      "Artwork stays bright and unwashed; captions live on solid cells, never gradient scrims."
+    ],
+    "rules": [
+      { "name": "The One Blue Rule", "body": "Action Blue appears only where the visitor can act or where playback is progressing: primary buttons, play, progress/play head, focus rings, active/selected states. Never use it for decoration, body text, or large fills.", "section": "colors" },
+      { "name": "The Polarity Rule", "body": "Dark mode is the mark's negative, not a tinted light mode: film-black ground, near-black cells framed in white, white rails with dark holes, and black text on the lighter dark-mode blue.", "section": "colors" },
+      { "name": "The Bright Artwork Rule", "body": "Posters and stills are never dimmed, tinted or covered by gradient scrims. Text over imagery sits on a solid ink or film-black cell with a 2px frame.", "section": "colors" },
+      { "name": "The Caps-Are-Structure Rule", "body": "Display caps belong to titles, buttons and cells that frame content. Never set paragraphs or overviews in caps.", "section": "typography" },
+      { "name": "The One Message Rule", "body": "Each label says exactly one thing (\"Watch now\", \"Popular movies\", \"Back 10 seconds\"); no stacked eyebrows or decorative subtitles.", "section": "typography" },
+      { "name": "The Flat-Frames Rule", "body": "Surfaces are flat at rest and in hover. Elevation is a hard offset shadow on a bordered sheet, never a blurred drop shadow or glass panel.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do build structure from the mark: perforated rails as real dividers, 2px hard frames, 2px corners, Archivo Black caps.",
+      "Do keep Action Blue for action and playback progress only — one blue thing per decision.",
+      "Do invert polarity completely in dark mode: film-black ground, near-black cells with white frames, white rails with dark holes, black text on the lighter blue.",
+      "Do leave artwork bright and place text on solid cells with 2px frames.",
+      "Do keep the player chrome film-black/white in both themes, with menus dropping below the frame on mobile and floating above the bar on desktop.",
+      "Do use flat surfaces and hard offset shadows for floating sheets; use 2px focus rings everywhere."
+    ],
+    "donts": [
+      "Don't use rounded cards, pills, large radii or soft blurred drop shadows.",
+      "Don't put gradient scrims over posters or stills, or gradient-fill text.",
+      "Don't use Action Blue for decorative accents, large backgrounds or body copy.",
+      "Don't introduce a third theme color or a second accent hue; artwork supplies all other color.",
+      "Don't use third-party embed iframes, provider pages, popups or ad scripts inside or around the player.",
+      "Don't let the player's controls overflow or clip: at narrow widths buttons shrink, the duration hides, and settings drop below the frame."
+    ]
+  }
+}

@@ -1,14 +1,23 @@
-import { NextResponse } from "next/server";
-import { resolveMovieStream } from "@/lib/streamResolver";
+import { NextRequest, NextResponse } from "next/server";
+import { materializeStream, resolveMovieStream } from "@/lib/streamResolver";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(
-  _request: Request,
+  request: NextRequest,
   { params }: { params: { id: string } }
 ) {
-  try {
-    const stream = await resolveMovieStream(params.id);
+  const refresh = request.nextUrl.searchParams.get("refresh") === "1";
+  const exclude = (request.nextUrl.searchParams.get("exclude") || "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
 
-    return NextResponse.json(stream, {
+  try {
+    const stream = await resolveMovieStream(params.id, { refresh, exclude });
+    const payload = materializeStream(stream, request.nextUrl.origin);
+
+    return NextResponse.json(payload, {
       headers: {
         "Cache-Control": "no-store, max-age=0",
       },

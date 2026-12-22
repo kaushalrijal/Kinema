@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveTvStream } from "@/lib/streamResolver";
+import { materializeStream, resolveTvStream } from "@/lib/streamResolver";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(
   request: NextRequest,
@@ -7,11 +9,20 @@ export async function GET(
 ) {
   const season = request.nextUrl.searchParams.get("season") || "1";
   const episode = request.nextUrl.searchParams.get("episode") || "1";
+  const refresh = request.nextUrl.searchParams.get("refresh") === "1";
+  const exclude = (request.nextUrl.searchParams.get("exclude") || "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
 
   try {
-    const stream = await resolveTvStream(params.id, season, episode);
+    const stream = await resolveTvStream(params.id, season, episode, {
+      refresh,
+      exclude,
+    });
+    const payload = materializeStream(stream, request.nextUrl.origin);
 
-    return NextResponse.json(stream, {
+    return NextResponse.json(payload, {
       headers: {
         "Cache-Control": "no-store, max-age=0",
       },

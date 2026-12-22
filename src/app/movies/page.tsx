@@ -1,54 +1,95 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { getAddedMovies, getMovieDetails } from "@/utils/request";
-import Card from "@/components/ui/cards/card";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { getPopularMovies } from "@/utils/request";
+import Card from "@/components/ui/cards/card";
 import SkeletonCard from "@/components/ui/cards/SkeletonCard";
+import Notice from "@/components/ui/feedback/Notice";
 import { Movie } from "@/types";
 
 export default function MoviesPage() {
   const [movies, setMovies] = useState<Movie[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => {
-    const fetchMovies = async () => {
+  const fetchMovies = useCallback(async () => {
+    try {
       setLoading(true);
-      const addedMovies = await getAddedMovies();
-      // Fetch all details in parallel
-      const details = await Promise.all(
-        addedMovies.map((movie: { tmdb_id: number }) => getMovieDetails(movie.tmdb_id))
-      );
-      setMovies(details.filter(Boolean));
+      setError(false);
+      const popularMovies = await getPopularMovies();
+      setMovies(popularMovies);
+    } catch (err) {
+      console.error("Error fetching movies:", err);
+      setError(true);
+    } finally {
       setLoading(false);
-    };
-    fetchMovies();
+    }
   }, []);
 
+  useEffect(() => {
+    fetchMovies();
+  }, [fetchMovies, attempt]);
+
   return (
-    <div className="container py-12 min-h-screen">
-      <h1 className="section-title mb-10">Recently Added Movies</h1>
+    <div className="container min-h-screen space-y-8 py-12">
+      <h1 className="page-title">Popular movies</h1>
+
       {loading ? (
-        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 sm:gap-6 md:gap-8">
-          {/* Render multiple skeleton cards while loading */}
+        <div className="poster-grid">
           {Array.from({ length: 20 }).map((_, index) => (
             <SkeletonCard key={index} />
           ))}
         </div>
-      ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 sm:gap-6 md:gap-8">
-          {movies.map((data) => (
-            <Link href={`/watch/movie/${data.id}`} key={data.id}>
-              <Card
-                Img={data.poster_path}
-                Type="Movie"
-                Title={data.title?.length > 24 ? data.title.slice(0, 24) + "…" : data.title}
-                Date={data.release_date ? new Date(data.release_date).getFullYear() : "Year"}
-                RunTime={data.vote_average ? data.vote_average.toFixed(1) + " Rating" : "Rating"}
-              />
+      ) : error ? (
+        <Notice
+          title="We couldn’t load the movies"
+          body="Check your connection, then try again."
+          action={
+            <button
+              type="button"
+              onClick={() => setAttempt((a) => a + 1)}
+              className="btn-primary"
+            >
+              Try again
+            </button>
+          }
+        />
+      ) : movies.length === 0 ? (
+        <Notice
+          title="No movies to show yet"
+          body="The catalogue came back empty. Browse what’s popular instead, or search for something specific."
+          action={
+            <Link href="/" className="btn-primary">
+              Browse popular
             </Link>
-          ))}
-        </div>
+          }
+        />
+      ) : (
+        <>
+          <h2 className="sr-only">Popular movies list</h2>
+          <div className="poster-grid">
+            {movies.map((data) => (
+              <Card
+                key={data.id}
+                href={`/watch/movie/${data.id}`}
+                Img={data.poster_path}
+                Title={data.title}
+                Year={
+                  data.release_date
+                    ? new Date(data.release_date).getFullYear()
+                    : undefined
+                }
+                Rating={
+                  data.vote_average > 0
+                    ? data.vote_average.toFixed(1)
+                    : undefined
+                }
+              />
+            ))}
+          </div>
+        </>
       )}
     </div>
   );

@@ -1,9 +1,9 @@
 "use client";
 
-import React from "react";
-import { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Card from "@/components/ui/cards/card";
-import Link from "next/link";
+import SkeletonCard from "@/components/ui/cards/SkeletonCard";
+import Notice from "@/components/ui/feedback/Notice";
 import { getTopRatedMovies, getTopRatedSeries } from "@/utils/request";
 import { Movie, Show } from "@/types";
 
@@ -11,93 +11,117 @@ export default function CardGrid() {
   const [movies, setMovies] = useState<Movie[]>([]);
   const [series, setSeries] = useState<Show[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
-  useEffect(() => {
-    const fetchContent = async () => {
-      try {
-        setIsLoading(true);
+  const fetchContent = useCallback(async () => {
+    try {
+      setIsLoading(true);
+      setError(false);
       const [moviesData, seriesData] = await Promise.all([
         getTopRatedMovies(),
-        getTopRatedSeries()
+        getTopRatedSeries(),
       ]);
 
-        if (!Array.isArray(moviesData) || !Array.isArray(seriesData)) {
-           console.error('Validation failed: Data is not an array', { movies: moviesData, series: seriesData });
-           throw new Error('Fetched data is not in the expected array format.');
-        }
-         if (moviesData === undefined || seriesData === undefined) {
-            console.error('Validation failed: Data is undefined', { movies: moviesData, series: seriesData });
-            throw new Error('Fetched data is undefined.');
-         }
+      if (!Array.isArray(moviesData) || !Array.isArray(seriesData)) {
+        throw new Error("Unexpected response");
+      }
 
       setMovies(moviesData);
       setSeries(seriesData);
-      } catch (err) {
-        console.error('Error fetching content:', err);
-        setError('Failed to fetch content. Please try again later.');
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchContent();
+    } catch (err) {
+      console.error("Error fetching content:", err);
+      setError(true);
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchContent();
+  }, [fetchContent, attempt]);
 
   if (isLoading) {
     return (
-      <div className="flex justify-center items-center min-h-[400px]">
-        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-lightprimary dark:border-darkprimary"></div>
+      <div className="space-y-16">
+        {[0, 1].map((section) => (
+          <section key={section} className="space-y-6">
+            <div className="h-6 w-48 animate-pulse bg-ink/15" />
+            <div className="poster-grid">
+              {Array.from({ length: 10 }).map((_, index) => (
+                <SkeletonCard key={index} />
+              ))}
+            </div>
+          </section>
+        ))}
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="text-red-500 text-center p-4 bg-red-50 dark:bg-red-900/20 rounded-lg">
-        {error}
-      </div>
+      <Notice
+        title="We couldn’t load the top-rated list"
+        body="Check your connection, then try again."
+        action={
+          <button
+            type="button"
+            onClick={() => setAttempt((a) => a + 1)}
+            className="btn-primary"
+          >
+            Try again
+          </button>
+        }
+      />
     );
   }
 
   return (
     <div className="space-y-16">
-      {/* Top Rated Movies */}
-      <section>
-        <h2 className="section-title mb-6">Top Rated Movies</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 sm:gap-6 md:gap-8">
-          {movies?.map((movie) => (
-            <Link href={`/watch/movie/${movie.id}`} key={movie.id} passHref legacyBehavior>
-              <a tabIndex={-1} className="block focus:outline-none">
-                <Card
-                  Img={movie.poster_path}
-                  Type="Movie"
-                  Title={movie.title}
-                  Date={new Date(movie.release_date).getFullYear()}
-                  RunTime={`${movie.vote_average.toFixed(1)} Rating`}
-                />
-              </a>
-            </Link>
+      <section className="space-y-6">
+        <h2 className="section-title">Top rated movies</h2>
+        <div className="poster-grid">
+          {movies.map((movie) => (
+            <Card
+              key={movie.id}
+              href={`/watch/movie/${movie.id}`}
+              Img={movie.poster_path}
+              Title={movie.title}
+              Year={
+                movie.release_date
+                  ? new Date(movie.release_date).getFullYear()
+                  : undefined
+              }
+              Rating={
+                movie.vote_average > 0
+                  ? movie.vote_average.toFixed(1)
+                  : undefined
+              }
+            />
           ))}
         </div>
       </section>
 
-      {/* Top Rated Series */}
-      <section>
-        <h2 className="section-title mb-6">Top Rated Series</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4 sm:gap-6 md:gap-8">
-          {series?.map((show) => (
-            <Link href={`/watch/series/${show.id}`} key={show.id} passHref legacyBehavior>
-              <a tabIndex={-1} className="block focus:outline-none">
-                <Card
-                  Img={show.poster_path}
-                  Type="Series"
-                  Title={show.name}
-                  Date={new Date(show.first_air_date).getFullYear()}
-                  RunTime={`${show.vote_average.toFixed(1)} Rating`}
-                />
-              </a>
-            </Link>
+      <section className="space-y-6">
+        <h2 className="section-title">Top rated shows</h2>
+        <div className="poster-grid">
+          {series.map((show) => (
+            <Card
+              key={show.id}
+              href={`/watch/series/${show.id}`}
+              Img={show.poster_path}
+              Title={show.name}
+              Year={
+                show.first_air_date
+                  ? new Date(show.first_air_date).getFullYear()
+                  : undefined
+              }
+              Rating={
+                show.vote_average > 0
+                  ? show.vote_average.toFixed(1)
+                  : undefined
+              }
+            />
           ))}
         </div>
       </section>

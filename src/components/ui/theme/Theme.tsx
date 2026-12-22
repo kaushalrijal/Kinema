@@ -1,48 +1,44 @@
-import { useState, useEffect } from "react";
-import { Sun, Moon } from "lucide-react";
+"use client";
+
+import { useEffect, useState } from "react";
+import { Moon, Sun } from "lucide-react";
+
+const isDark = () =>
+  typeof document !== "undefined" &&
+  document.documentElement.classList.contains("dark");
 
 const Theme = () => {
-  const [theme, setTheme] = useState("light");
+  // The inline <head> script applies the saved theme before first paint, so
+  // read it rather than writing it back — writing on mount is what used to
+  // race the initial read and silently drop the saved choice.
+  const [theme, setTheme] = useState<"light" | "dark">("light");
 
   useEffect(() => {
-    // Check theme from localStorage or system preference
-    const savedTheme = localStorage.getItem("hs_theme");
-    if (savedTheme) {
-      setTheme(savedTheme);
-    } else {
-      const prefersDark = window.matchMedia(
-        "(prefers-color-scheme: dark)"
-      ).matches;
-      setTheme(prefersDark ? "dark" : "light");
-    }
+    setTheme(isDark() ? "dark" : "light");
   }, []);
 
-  useEffect(() => {
-    const html = document.documentElement;
-    if (theme === "dark") {
-      html.classList.add("dark");
-      localStorage.setItem("hs_theme", "dark");
-    } else {
-      html.classList.remove("dark");
-      localStorage.setItem("hs_theme", "light");
-    }
-  }, [theme]);
-
   const toggleTheme = () => {
-    setTheme((prevTheme) => (prevTheme === "light" ? "dark" : "light"));
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.classList.toggle("dark", next === "dark");
+    try {
+      localStorage.setItem("hs_theme", next);
+    } catch {
+      /* storage unavailable: the session still toggles */
+    }
   };
 
   return (
     <button
       type="button"
       onClick={toggleTheme}
-      className="p-2 rounded-lg transition-colors bg-lightprimary dark:bg-darkprimary text-white hover:bg-blue-700 dark:hover:bg-[#d97c13]"
-      aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+      aria-label={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+      className="rounded-[2px] border-2 border-ink bg-accent p-2 text-on-accent transition-colors hover:bg-accent-strong hover:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
     >
       {theme === "light" ? (
-        <Moon className="h-5 w-5 text-white transition-colors" />
+        <Moon className="h-5 w-5" aria-hidden="true" />
       ) : (
-        <Sun className="h-5 w-5 text-white transition-colors" />
+        <Sun className="h-5 w-5" aria-hidden="true" />
       )}
     </button>
   );

@@ -2,35 +2,44 @@
 @tailwind components;
 @tailwind utilities;
 
-@layer components {
-  .btn-primary {
-    @apply bg-lightprimary dark:bg-darkprimary text-white font-medium rounded-lg transition-colors duration-200;
-  }
-  .btn-primary:hover {
-    @apply bg-[#00006a] dark:bg-[#d97c13];
-  }
+/* ============================================================
+   FILM-STRIP WORLD — direction contract lives in src/app/layout.tsx
+   (seed 49ec9f33). The mark's polarity: ink structure on paper in
+   light, white cells on film-black in dark. Perf rails are real
+   dividers. One action blue, only where you can act.
+   ============================================================ */
+:root {
+  /* Ground + cells (light: paper stock, white cells) */
+  --paper: 250 249 247;
+  --cell: 255 255 255;
+  /* Type + frames. ink-2 is 8.5:1 on paper. */
+  --ink: 17 17 17;
+  --ink-2: 74 74 74;
+  /* Sprocket rail: ink band, paper holes (the mark inverted on paper) */
+  --rail: 17 17 17;
+  --perf: 250 249 247;
 
-  .badge {
-    @apply inline-block px-2 py-1 text-xs font-semibold rounded-full;
-    @apply bg-gray-200 text-gray-800;
-  }
-
-  .dark .badge {
-    @apply bg-gray-700 text-gray-200;
-  }
+  /* Action blue: fill carries white text at 5.1:1 */
+  --accent: 37 99 235;
+  --accent-strong: 29 78 216;
+  --accent-contrast: 255 255 255;
 }
 
-:root {
-  --color-bg: #ffffff;
-  --color-bg-dark: #181818;
-  --color-bg-dark-secondary: #212121;
-  --color-primary: #000080;
-  --color-primary-dark: #f2932c;
-  --color-text: #232946;
-  --color-text-light: #f4f4f4;
-  --color-text-secondary: #a3a3a3;
-  --color-border: #e5e7eb;
-  --color-border-dark: #333333;
+.dark {
+  /* Film black ground, near-black cells framed in white */
+  --paper: 10 10 10;
+  --cell: 17 17 17;
+  /* ink-2 is 7.9:1 on film black */
+  --ink: 240 240 240;
+  --ink-2: 164 164 164;
+  /* White rail with dark holes — the mark's own polarity */
+  --rail: 240 240 240;
+  --perf: 10 10 10;
+
+  /* Same blue family; black text on it clears 5.9:1 */
+  --accent: 59 130 246;
+  --accent-strong: 96 165 250;
+  --accent-contrast: 10 10 10;
 }
 
 html {
@@ -38,7 +47,7 @@ html {
 }
 
 body {
-  @apply bg-lightbg dark:bg-darkbg text-gray-900 dark:text-darktext;
+  @apply bg-paper text-ink;
   font-family: 'Poppins', 'Inter', system-ui, sans-serif;
   min-height: 100vh;
   line-height: 1.6;
@@ -47,27 +56,278 @@ body {
 }
 
 ::-webkit-scrollbar {
-  @apply w-2 bg-gray-100 dark:bg-darkbgSecondary;
+  @apply w-2.5;
+  background: rgb(var(--paper));
 }
 
 ::-webkit-scrollbar-thumb {
-  @apply bg-lightprimary dark:bg-darkprimary rounded-full;
+  background: rgb(var(--rail));
+}
+
+@layer components {
+  /* ---- Perf rails: the mark's sprocket band, used as real dividers ---- */
+  .rail {
+    height: 22px;
+    background-color: rgb(var(--rail));
+    background-image: repeating-linear-gradient(
+      90deg,
+      rgb(var(--perf)) 0 10px,
+      transparent 10px 26px
+    );
+    background-size: 100% 10px;
+    background-position: center;
+    background-repeat: no-repeat;
+  }
+
+  .rail-thin {
+    height: 10px;
+    background-color: rgb(var(--rail));
+    background-image: repeating-linear-gradient(
+      90deg,
+      rgb(var(--perf)) 0 6px,
+      transparent 6px 18px
+    );
+    background-size: 100% 5px;
+    background-position: center;
+    background-repeat: no-repeat;
+  }
+
+  /* A quiet rule where a full band would be too loud: ink dashes only. */
+  .rail-dash {
+    height: 4px;
+    background-image: repeating-linear-gradient(
+      90deg,
+      rgb(var(--ink)) 0 8px,
+      transparent 8px 18px
+    );
+    opacity: 0.9;
+  }
+
+  /* ---- Meta chips: hard cells, the mark's letter frames ---- */
+  .badge {
+    @apply inline-flex items-center rounded-[2px] border-2 border-ink;
+    @apply bg-cell px-2 py-0.5 text-[11px] font-bold uppercase tracking-[0.12em];
+    @apply text-ink;
+  }
+
+  .badge-accent {
+    @apply border-accent bg-accent text-on-accent;
+  }
+
+  /* ---- Buttons: uppercase, tracked, hard-edged ---- */
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-[2px] border-2 border-accent;
+    @apply bg-accent px-5 py-2.5 text-sm font-bold uppercase tracking-[0.12em] text-on-accent;
+    @apply transition-colors duration-150;
+    @apply hover:bg-accent-strong hover:border-accent-strong;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent;
+    @apply focus-visible:ring-offset-2 focus-visible:ring-offset-paper;
+  }
+
+  /* Secondary: ink outline that inverts on hover — a flap flipping. */
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-[2px] border-2 border-ink;
+    @apply bg-transparent px-5 py-2.5 text-sm font-bold uppercase tracking-[0.12em] text-ink;
+    @apply transition-colors duration-150;
+    @apply hover:bg-ink hover:text-paper;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent;
+    @apply focus-visible:ring-offset-2 focus-visible:ring-offset-paper;
+  }
+
+  /* Pressed/toggled state for secondary controls, driven by aria-pressed. */
+  .btn-secondary[aria-pressed="true"] {
+    @apply border-accent bg-accent text-on-accent;
+    @apply hover:bg-accent-strong hover:text-on-accent;
+  }
+
+  /* ---- Form fields: ink-framed cells ---- */
+  .field {
+    @apply w-full rounded-[2px] border-2 border-ink bg-cell px-3 py-2 text-sm text-ink;
+    @apply placeholder:text-ink-2;
+    @apply focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-paper;
+  }
+
+  /* ---- Headings: display caps, one size per role (rank by weight) ---- */
+  .page-title {
+    @apply font-display text-[clamp(1.75rem,4vw,3rem)] font-normal uppercase;
+    @apply leading-[0.95] tracking-[-0.01em] text-ink text-balance;
+  }
+
+  .section-title {
+    @apply font-display text-lg font-normal uppercase;
+    @apply leading-tight tracking-[-0.01em] text-ink;
+  }
+
+  /* The film-edge rule: a thin perf band above every title, so headings
+     read as frames on the same strip. */
+  .page-title::before,
+  .section-title::before {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 10px;
+    margin-bottom: 0.75rem;
+    background-color: rgb(var(--rail));
+    background-image: repeating-linear-gradient(
+      90deg,
+      rgb(var(--perf)) 0 6px,
+      transparent 6px 18px
+    );
+    background-size: 100% 5px;
+    background-position: center;
+    background-repeat: no-repeat;
+  }
+
+  .section-title::before {
+    height: 7px;
+    background-image: repeating-linear-gradient(
+      90deg,
+      rgb(var(--perf)) 0 4px,
+      transparent 4px 12px
+    );
+    background-size: 100% 4px;
+    margin-bottom: 0.5rem;
+  }
+
+  /* Eyebrow: one message, uppercase, tracked — labels say exactly one thing. */
+  .eyebrow {
+    @apply text-[11px] font-bold uppercase tracking-[0.2em] text-ink-2;
+  }
+
+  /* Poster grid: one responsive scale, used by every card surface. */
+  .poster-grid {
+    @apply grid grid-cols-2 gap-4 sm:gap-5;
+    @apply md:grid-cols-3 md:gap-6 lg:grid-cols-4 xl:grid-cols-5;
+  }
+
+  .hide-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  .hide-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Carousel "more this way" cue: a slow drift that decelerates
+     (ease-out-quint) rather than a bounce. */
+  .scroll-hint {
+    animation: scroll-hint 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+
+  @keyframes scroll-hint {
+    0%,
+    100% {
+      transform: translateX(0);
+      opacity: 1;
+    }
+    40% {
+      transform: translateX(6px);
+      opacity: 0.5;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .scroll-hint {
+      animation: none;
+    }
+  }
+}
+
+/* ============================================================
+   PLAYER — the screen is a film cell. Chrome is always film-black
+   with white cells, a perf rail on top, one action blue on the
+   play head and progress. Sits over video in both themes.
+   ============================================================ */
+.player-rail {
+  height: 10px;
+  background-color: #0a0a0a;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.85) 0 6px,
+    transparent 6px 18px
+  );
+  background-size: 100% 5px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.player-spinner {
+  width: 38px;
+  height: 38px;
+  border: 3px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #3b82f6;
+  border-radius: 2px;
+  animation: player-spin 0.75s linear infinite;
+}
+
+@keyframes player-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-spinner {
+    animation-duration: 2s;
+  }
+}
+
+.player-volume {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.player-volume::-webkit-slider-runnable-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 1px;
+}
+
+.player-volume::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  height: 14px;
+  width: 6px;
+  border-radius: 1px;
+  background: #3b82f6;
+  border: 2px solid #ffffff;
+}
+
+.player-volume::-moz-range-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 1px;
+}
+
+.player-volume::-moz-range-thumb {
+  height: 14px;
+  width: 6px;
+  border-radius: 1px;
+  background: #3b82f6;
+  border: 2px solid #ffffff;
+}
+
+.kinema-player:fullscreen,
+.kinema-player:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  aspect-ratio: auto;
+  border-width: 0;
+  border-radius: 0;
+}
+
+.kinema-player video::cue {
+  background-color: rgba(10, 10, 10, 0.82);
+  color: #ffffff;
+  font-family: 'Poppins', system-ui, sans-serif;
+  line-height: 1.35;
 }
 
 @layer utilities {
+  /* Page gutter: one measure for every surface, so nothing touches the edge. */
   .container {
-    @apply max-w-7xl mx-auto px-4 sm:px-6 lg:px-8;
-  }
-  
-  .section-title {
-    @apply text-3xl font-bold tracking-tight text-gray-900 dark:text-darktext;
-  }
-  
-  .card-hover {
-    @apply transition-transform duration-200 hover:-translate-y-1 hover:shadow-xl;
-  }
-  
-  .gradient-text {
-    @apply bg-gradient-to-r from-lightprimary to-darkprimary bg-clip-text text-transparent;
+    @apply mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8;
   }
 }

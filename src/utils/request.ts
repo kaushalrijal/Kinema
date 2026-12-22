@@ -125,18 +125,24 @@ export const discoverMovies = async () => {
   return data.results;
 };
 
-export const getAddedMovies = async () => {
-  const res = await fetch("https://vidsrc.xyz/movies/latest/page-1.json");
+export const getPopularMovies = async (): Promise<Movie[]> => {
+  const res = await fetch(
+    `${BASE_URL}/movie/popular?language=en-US&page=1&api_key=${API_KEY}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
   const data = await res.json();
-  return data.result;
+  return Array.isArray(data.results) ? data.results : [];
 };
 
-export const getAddedSeries = async () => {
-  const res = await fetch("https://vidsrc.xyz/tvshows/latest/page-15.json", {
-    cache: "no-store",
-  });
+export const getPopularSeries = async (): Promise<Show[]> => {
+  const res = await fetch(
+    `${BASE_URL}/tv/popular?language=en-US&page=1&api_key=${API_KEY}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
   const data = await res.json();
-  return data.result;
+  return Array.isArray(data.results) ? data.results : [];
 };
 
 export const searchMulti = async (query: string): Promise<ApiResponse<SearchResult>> => {
