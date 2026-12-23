@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { SearchResult } from "@/types";
@@ -10,31 +10,56 @@ interface HorizontalCardCarouselProps {
   items: SearchResult[];
 }
 
+const arrowButton =
+  "absolute top-[calc(50%-2rem)] z-20 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-[2px] border-2 border-ink bg-cell text-ink shadow-[3px_3px_0_0_rgba(0,0,0,0.35)] transition-colors duration-150 hover:border-accent hover:bg-accent hover:text-on-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper sm:h-10 sm:w-10";
+
 const HorizontalCardCarousel: React.FC<HorizontalCardCarouselProps> = ({
   title,
   items,
 }) => {
-  // Scroll indicator: only when the row can actually scroll, and only while
-  // there is more to the right.
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [showIndicator, setShowIndicator] = useState(false);
-  const [atEnd, setAtEnd] = useState(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const checkScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const checkScroll = () => {
-      setShowIndicator(el.scrollWidth > el.clientWidth);
-      setAtEnd(el.scrollLeft + el.clientWidth >= el.scrollWidth - 8);
-    };
     checkScroll();
-    el.addEventListener("scroll", checkScroll);
+    el.addEventListener("scroll", checkScroll, { passive: true });
+    const observer = new ResizeObserver(checkScroll);
+    observer.observe(el);
     window.addEventListener("resize", checkScroll);
     return () => {
       el.removeEventListener("scroll", checkScroll);
+      observer.disconnect();
       window.removeEventListener("resize", checkScroll);
     };
-  }, [items]);
+  }, [checkScroll, items]);
+
+  const scrollByPage = useCallback((direction: -1 | 1) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const firstCard = el.firstElementChild as HTMLElement | null;
+    const cardWidth = firstCard?.getBoundingClientRect().width ?? 256;
+    const gap =
+      Number.parseFloat(getComputedStyle(el).columnGap || "") || 16;
+    const step = cardWidth + gap;
+    const visible = Math.max(1, Math.floor((el.clientWidth + gap) / step));
+    const reduceMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    ).matches;
+    el.scrollBy({
+      left: direction * visible * step,
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+  }, []);
 
   return (
     <div className="relative space-y-5">
@@ -42,7 +67,7 @@ const HorizontalCardCarousel: React.FC<HorizontalCardCarouselProps> = ({
       <div className="relative">
         <div
           ref={scrollRef}
-          className="hide-scrollbar -mx-3 flex gap-4 overflow-x-auto px-3 pb-2"
+          className="hide-scrollbar flex gap-4 overflow-x-auto pb-2"
         >
           {items.map((item, index) => {
             const year =
@@ -94,27 +119,62 @@ const HorizontalCardCarousel: React.FC<HorizontalCardCarouselProps> = ({
           })}
         </div>
 
-        {showIndicator && !atEnd && (
-          <div className="pointer-events-none absolute bottom-10 right-0 top-0 flex w-16 items-center justify-end">
-            <div className="h-full w-full bg-gradient-to-l from-paper to-transparent" />
-            <div className="absolute right-1 top-1/2 -translate-y-1/2 text-ink">
-              <div className="scroll-hint">
-                <svg
-                  width="28"
-                  height="28"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M9 18l6-6-6-6" />
-                </svg>
-              </div>
-            </div>
-          </div>
+        {canScrollLeft && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 left-0 z-10 w-16 bg-gradient-to-r from-paper to-transparent"
+          />
+        )}
+        {canScrollRight && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 z-10 w-16 bg-gradient-to-l from-paper to-transparent"
+          />
+        )}
+
+        {canScrollLeft && (
+          <button
+            type="button"
+            onClick={() => scrollByPage(-1)}
+            aria-label="Previous titles"
+            className={`${arrowButton} left-2`}
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M15 6l-6 6 6 6" />
+            </svg>
+          </button>
+        )}
+        {canScrollRight && (
+          <button
+            type="button"
+            onClick={() => scrollByPage(1)}
+            aria-label="Next titles"
+            className={`${arrowButton} right-2`}
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M9 6l6 6-6 6" />
+            </svg>
+          </button>
         )}
       </div>
     </div>

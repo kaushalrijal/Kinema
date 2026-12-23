@@ -207,30 +207,6 @@ body {
   .hide-scrollbar::-webkit-scrollbar {
     display: none;
   }
-
-  /* Carousel "more this way" cue: a slow drift that decelerates
-     (ease-out-quint) rather than a bounce. */
-  .scroll-hint {
-    animation: scroll-hint 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-  }
-
-  @keyframes scroll-hint {
-    0%,
-    100% {
-      transform: translateX(0);
-      opacity: 1;
-    }
-    40% {
-      transform: translateX(6px);
-      opacity: 0.5;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .scroll-hint {
-      animation: none;
-    }
-  }
 }
 
 /* ============================================================
