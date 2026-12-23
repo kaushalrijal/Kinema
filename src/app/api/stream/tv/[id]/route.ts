@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { materializeStream, resolveTvStream } from "@/lib/streamResolver";
+import { streamErrorResponse } from "@/lib/streamApi";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +12,7 @@ export async function GET(
   const episode = request.nextUrl.searchParams.get("episode") || "1";
   const refresh = request.nextUrl.searchParams.get("refresh") === "1";
   const audio = request.nextUrl.searchParams.get("audio") || undefined;
+  const source = request.nextUrl.searchParams.get("source") || undefined;
   const exclude = (request.nextUrl.searchParams.get("exclude") || "")
     .split(",")
     .map((value) => value.trim())
@@ -21,6 +23,7 @@ export async function GET(
       refresh,
       exclude,
       audio,
+      source,
     });
     const payload = materializeStream(stream, request.nextUrl.origin);
 
@@ -30,14 +33,6 @@ export async function GET(
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unable to resolve an episode stream",
-      },
-      { status: 502 }
-    );
+    return streamErrorResponse(error, `tv/${params.id}`);
   }
 }

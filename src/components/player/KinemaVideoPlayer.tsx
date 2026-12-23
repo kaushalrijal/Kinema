@@ -2,6 +2,7 @@
 
 import Hls, { ErrorTypes, Events } from "hls.js";
 import Image from "next/image";
+import Link from "next/link";
 import React, {
   useCallback,
   useEffect,
@@ -12,11 +13,22 @@ import React, {
 import { PlayGlyph } from "@/components/ui/PlayButton";
 import {
   fetchAudioOptions,
+  fetchSourceOptions,
   fetchStream,
+  StreamRequestError,
   type AudioOption,
+  type SourceOption,
   type StreamAudioTrack,
   type StreamSubtitleTrack,
 } from "@/lib/streamClient";
+import SubtitleAppearanceDialog from "./SubtitleAppearanceDialog";
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  loadSubtitleStyle,
+  saveSubtitleStyle,
+  subtitleStyleToCssVars,
+  type SubtitleStyle,
+} from "./subtitleStyle";
 
 interface KinemaVideoPlayerProps {
   posterUrl?: string;
@@ -43,6 +55,12 @@ interface CaptionOption {
   source: "provider" | "external";
 }
 
+interface PlayerErrorState {
+  kind: "unavailable" | "network" | "playback" | "error";
+  message: string;
+  providers?: string[];
+}
+
 type MenuId =
   | "quality"
   | "speed"
@@ -53,6 +71,9 @@ type MenuId =
   | null;
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+const PLAYBACK_ERROR_MESSAGE =
+  "This source stopped responding. Try again and Kinema will switch to another source.";
 
 const LANG_ALIASES: Record<string, string> = {
   eng: "en",
@@ -177,6 +198,36 @@ function formatTime(seconds: number) {
 
 function formatRate(rate: number) {
   return rate === 1 ? "1×" : `${rate}×`;
+}
+
+/** Quality names stay honest: 4K starts at 2160, 8K at 4320. */
+function formatQualityLabel(height: number) {
+  if (!Number.isFinite(height) || height <= 0) return "";
+  if (height >= 4320) return "8K";
+  if (height >= 2160) return "4K";
+  return `${Math.round(height)}p`;
+}
+
+/** Subtitles arrive as WebVTT cue markup; we render them ourselves. */
+function cleanCueText(raw: string) {
+  let text = String(raw || "").replace(/\{\\[^}]*\}/g, "");
+  text = text.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div)>/gi, "\n");
+  if (typeof DOMParser !== "undefined") {
+    try {
+      const doc = new DOMParser().parseFromString(text, "text/html");
+      text = doc.body.textContent || "";
+    } catch {
+      text = text.replace(/<[^>]+>/g, "");
+    }
+  } else {
+    text = text.replace(/<[^>]+>/g, "");
+  }
+  return text
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
 }
 
 /* ------------------------------ icons ---------------------------------- */
@@ -385,9 +436,9 @@ const CheckIcon = ({ className = "h-4 w-4" }: IconProps) => (
   </svg>
 );
 
-const AlertIcon = ({ className = "h-6 w-6" }: IconProps) => (
+const ReelOffIcon = ({ className = "h-6 w-6" }: IconProps) => (
   <svg
-    viewBox="0 0 24 24"
+    viewBox="0 0 32 32"
     fill="none"
     stroke="currentColor"
     strokeWidth="1.9"
@@ -396,9 +447,12 @@ const AlertIcon = ({ className = "h-6 w-6" }: IconProps) => (
     className={className}
     aria-hidden="true"
   >
-    <path d="M12 4l9 16H3z" />
-    <path d="M12 10v4.5" />
-    <circle cx="12" cy="17.2" r="0.6" fill="currentColor" />
+    <circle cx="16" cy="16" r="10.5" />
+    <circle cx="16" cy="16" r="2.2" fill="currentColor" stroke="none" />
+    <circle cx="16" cy="9.3" r="2" />
+    <circle cx="10.5" cy="19.4" r="2" />
+    <circle cx="21.5" cy="19.4" r="2" />
+    <path d="M5.5 5.5l21 21" strokeWidth="2.5" />
   </svg>
 );
 
@@ -411,6 +465,7 @@ export default function KinemaVideoPlayer({
 }: KinemaVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const captionsButtonRef = useRef<HTMLButtonElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const externalTrackRefs = useRef<Map<number, HTMLTrackElement>>(new Map());
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -422,6 +477,9 @@ export default function KinemaVideoPlayer({
   const resumePlayRef = useRef(true);
   const audioChosenRef = useRef(false);
   const pendingAudioSwitchRef = useRef(false);
+  const pendingSourceSwitchRef = useRef(false);
+  const sourcesRequestGenerationRef = useRef(0);
+  const sourcesLoadingRef = useRef(false);
   const captionPrefRef = useRef<string | null>(null);
   const preferredAudioLanguageRef = useRef<string | null>(null);
   const audioOptionsInFlightRef = useRef(false);
@@ -439,9 +497,22 @@ export default function KinemaVideoPlayer({
   const [started, setStarted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [buffering, setBuffering] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PlayerErrorState | null>(null);
   const [provider, setProvider] = useState<string | null>(null);
   const [providerId, setProviderId] = useState<string | null>(null);
+  const [selectedSource, setSelectedSource] = useState<{
+    endpoint: string;
+    id: string;
+    label: string;
+  } | null>(null);
+  const [switchingSource, setSwitchingSource] = useState<SourceOption | null>(
+    null
+  );
+  const [sourceOptions, setSourceOptions] = useState<SourceOption[]>([]);
+  const [sourcesLoading, setSourcesLoading] = useState(false);
+  const [sourcesLoaded, setSourcesLoaded] = useState(false);
+  const [sourcesError, setSourcesError] = useState(false);
+  const [streamMaxHeight, setStreamMaxHeight] = useState<number | null>(null);
   const [subtitles, setSubtitles] = useState<StreamSubtitleTrack[]>([]);
   const [serverAudioTracks, setServerAudioTracks] = useState<
     StreamAudioTrack[]
@@ -482,6 +553,9 @@ export default function KinemaVideoPlayer({
   const [audioTrackIndex, setAudioTrackIndex] = useState(0);
   const [hlsSubtitleTracks, setHlsSubtitleTracks] = useState<TrackOption[]>([]);
   const [captionKey, setCaptionKey] = useState("off");
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle | null>(null);
+  const [subtitleDialogOpen, setSubtitleDialogOpen] = useState(false);
+  const [subtitleText, setSubtitleText] = useState("");
 
   const [openMenu, setOpenMenu] = useState<MenuId>(null);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -489,6 +563,16 @@ export default function KinemaVideoPlayer({
   const [toast, setToast] = useState<string | null>(null);
   const [captionQuery, setCaptionQuery] = useState("");
   const [audioQuery, setAudioQuery] = useState("");
+
+  const activeSourceId =
+    selectedSource && selectedSource.endpoint === sourceEndpoint
+      ? selectedSource.id
+      : undefined;
+  const activeSourceLabel =
+    selectedSource && selectedSource.endpoint === sourceEndpoint
+      ? selectedSource.label
+      : undefined;
+  const activeSubtitleStyle = subtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
 
   const externalSubtitles = useMemo(
     () => subtitles.filter((subtitle) => Boolean(subtitle.url)),
@@ -540,8 +624,9 @@ export default function KinemaVideoPlayer({
   }, [captionOptions, captionQuery]);
 
   playingRef.current = playing;
-  busyRef.current = loading || buffering || Boolean(error) || !started;
-  menuOpenRef.current = openMenu !== null;
+  busyRef.current =
+    loading || buffering || Boolean(error) || !started || Boolean(switchingSource);
+  menuOpenRef.current = openMenu !== null || subtitleDialogOpen;
   rateRef.current = rate;
 
   /* ---------------------------- toasts / controls ---------------------- */
@@ -569,7 +654,16 @@ export default function KinemaVideoPlayer({
 
   useEffect(() => {
     clearHideTimer();
-    if (!started || !playing || openMenu !== null || loading || buffering || error) {
+    if (
+      !started ||
+      !playing ||
+      openMenu !== null ||
+      subtitleDialogOpen ||
+      loading ||
+      buffering ||
+      error ||
+      switchingSource
+    ) {
       setControlsVisible(true);
       return;
     }
@@ -579,9 +673,11 @@ export default function KinemaVideoPlayer({
     started,
     playing,
     openMenu,
+    subtitleDialogOpen,
     loading,
     buffering,
     error,
+    switchingSource,
     clearHideTimer,
   ]);
 
@@ -635,13 +731,25 @@ export default function KinemaVideoPlayer({
 
   /* ----------------------------- captions ------------------------------ */
 
+  // Load the saved appearance after mount so server and client markup match,
+  // then persist every change for the next title.
+  useEffect(() => {
+    setSubtitleStyle(loadSubtitleStyle());
+  }, []);
+
+  useEffect(() => {
+    if (subtitleStyle) saveSubtitleStyle(subtitleStyle);
+  }, [subtitleStyle]);
+
   const applyCaption = useCallback((key: string) => {
     setCaptionKey(key);
     const hls = hlsRef.current;
     if (key.startsWith("hls:")) {
       const index = Number(key.slice(4));
       if (hls) {
-        hls.subtitleDisplay = true;
+        // Render captions ourselves: keep the track loaded but hidden from
+        // the browser's native cue renderer.
+        hls.subtitleDisplay = false;
         hls.subtitleTrack = index;
       }
     } else if (hls) {
@@ -655,7 +763,9 @@ export default function KinemaVideoPlayer({
       const track = element.track;
       if (!track) return;
       try {
-        track.mode = captionKey === `ext:${index}` ? "showing" : "disabled";
+        // "hidden" loads cues and keeps activeCues updated without painting
+        // the browser's native captions.
+        track.mode = captionKey === `ext:${index}` ? "hidden" : "disabled";
       } catch {
         // Track not ready yet; the next render will sync it.
       }
@@ -677,7 +787,7 @@ export default function KinemaVideoPlayer({
     if (captionKey.startsWith("hls:")) {
       const index = Number(captionKey.slice(4));
       if (Number.isFinite(index)) {
-        hls.subtitleDisplay = true;
+        hls.subtitleDisplay = false;
         hls.subtitleTrack = index;
       }
     } else {
@@ -696,9 +806,63 @@ export default function KinemaVideoPlayer({
       (option) => normalizeLang(option.lang || option.label) === pref
     );
     if (match && captionKey !== match.key) {
-      setCaptionKey(match.key);
+      applyCaption(match.key);
     }
-  }, [captionOptions, captionKey, started]);
+  }, [captionOptions, captionKey, started, applyCaption]);
+
+  // Read the active cue text from the hidden text tracks so our overlay can
+  // apply the viewer's size / colour / background choices.
+  useEffect(() => {
+    if (!started || captionKey === "off") {
+      setSubtitleText("");
+      return;
+    }
+    const video = videoRef.current;
+    if (!video) return;
+    setSubtitleText("");
+    let lastText = "";
+    const readActiveCues = () => {
+      const tracks = video.textTracks;
+      const chunks: string[] = [];
+      for (let i = 0; i < tracks.length; i += 1) {
+        const track = tracks[i];
+        if (track.kind !== "subtitles" && track.kind !== "captions") continue;
+        if (track.mode === "disabled") continue;
+        const active = track.activeCues;
+        if (!active) continue;
+        for (let j = 0; j < active.length; j += 1) {
+          const cue = active[j] as VTTCue;
+          const cleaned = cleanCueText(cue?.text || "");
+          if (cleaned) chunks.push(cleaned);
+        }
+      }
+      const next = chunks.join("\n");
+      if (next !== lastText) {
+        lastText = next;
+        setSubtitleText(next);
+      }
+    };
+    readActiveCues();
+    const interval = setInterval(readActiveCues, 100);
+    const mediaEvents = [
+      "timeupdate",
+      "seeked",
+      "play",
+      "pause",
+      "playing",
+      "loadedmetadata",
+      "canplay",
+    ];
+    mediaEvents.forEach((event) =>
+      video.addEventListener(event, readActiveCues)
+    );
+    return () => {
+      clearInterval(interval);
+      mediaEvents.forEach((event) =>
+        video.removeEventListener(event, readActiveCues)
+      );
+    };
+  }, [started, captionKey, externalSubtitles, hlsSubtitleTracks, subtitles]);
 
   /* --------------------------- playback rate --------------------------- */
 
@@ -728,6 +892,14 @@ export default function KinemaVideoPlayer({
       excludedRef.current = [];
       resumePositionRef.current = 0;
       resumePlayRef.current = true;
+      setSelectedSource(null);
+      setSwitchingSource(null);
+      setSourceOptions([]);
+      setSourcesLoaded(false);
+      setSourcesLoading(false);
+      setSourcesError(false);
+      sourcesRequestGenerationRef.current += 1;
+      sourcesLoadingRef.current = false;
     }
     const isRetry =
       !endpointChanged &&
@@ -743,12 +915,14 @@ export default function KinemaVideoPlayer({
     // clear the cross-provider switch guard so the replacement stream's ready
     // event can dismiss the switching overlay.
     pendingAudioSwitchRef.current = false;
+    pendingSourceSwitchRef.current = false;
 
     setError(null);
     setLoading(true);
     setBuffering(false);
     setProvider(null);
     setProviderId(null);
+    setStreamMaxHeight(null);
     setSubtitles([]);
     setServerAudioTracks([]);
     serverAudioTracksRef.current = [];
@@ -806,12 +980,25 @@ export default function KinemaVideoPlayer({
           refresh: isRetry,
           exclude,
           audio: requestedAudio?.id,
+          source: activeSourceId,
         });
 
         if (cancelled) return;
 
         setProvider(data.provider);
         setProviderId(data.providerId || null);
+        let detectedMaxHeight = Number(data.maxHeight) || 0;
+        if (!detectedMaxHeight && data.masterPlaylist) {
+          for (const match of Array.from(
+            data.masterPlaylist.matchAll(/RESOLUTION=\d+x(\d+)/g)
+          )) {
+            const height = Number(match[1]);
+            if (Number.isFinite(height) && height > detectedMaxHeight) {
+              detectedMaxHeight = height;
+            }
+          }
+        }
+        setStreamMaxHeight(detectedMaxHeight > 0 ? detectedMaxHeight : null);
         setSubtitles(data.subtitles || []);
         const incomingServerTracks = data.audioTracks || [];
         serverAudioTracksRef.current = incomingServerTracks;
@@ -844,9 +1031,10 @@ export default function KinemaVideoPlayer({
           if (!cancelled) {
             setLoading(false);
             // The previous stream can still emit its own ready event while
-            // we are prefetching a cross-provider audio switch. Keep the
-            // switching indicator up until the replacement stream is ready.
+            // we are prefetching a cross-provider audio/source switch. Keep
+            // the switching indicator up until the replacement is ready.
             if (!pendingAudioSwitchRef.current) setSwitchingAudio(null);
+            if (!pendingSourceSwitchRef.current) setSwitchingSource(null);
           }
         };
 
@@ -885,9 +1073,8 @@ export default function KinemaVideoPlayer({
             backBufferLength: 30,
             maxBufferLength: 30,
             maxMaxBufferLength: 60,
-            startLevel: 0,
             startFragPrefetch: true,
-            abrEwmaDefaultEstimate: 1_000_000,
+            abrEwmaDefaultEstimate: 8_000_000,
             abrBandWidthFactor: 0.8,
             abrBandWidthUpFactor: 0.5,
           });
@@ -982,20 +1169,45 @@ export default function KinemaVideoPlayer({
 
           hls.on(Events.MANIFEST_PARSED, () => {
             if (!hls) return;
-            const levelList: LevelOption[] = (hls.levels || []).map(
-              (level, index) => ({
+            const hlsLevels = hls.levels || [];
+            const levelList: LevelOption[] = hlsLevels.map((level, index) => {
+              const height = level.height || 0;
+              const bitrate = level.bitrate || 0;
+              return {
                 index,
-                height: level.height || 0,
-                bitrate: level.bitrate || 0,
-                label: level.height
-                  ? `${level.height}p`
-                  : level.bitrate
-                    ? `${Math.round(level.bitrate / 1000)} kbps`
+                height,
+                bitrate,
+                label: height
+                  ? formatQualityLabel(height)
+                  : bitrate
+                    ? `${Math.round(bitrate / 1000)} kbps`
                     : `Level ${index + 1}`,
-              })
-            );
+              };
+            });
+            // Start on the highest variant that exists (1080p/4K/8K+),
+            // then let ABR keep adapting from there.
+            let highestIndex = -1;
+            let highestHeight = -1;
+            let highestBitrate = -1;
+            hlsLevels.forEach((level, index) => {
+              const height = level.height || 0;
+              const bitrate = level.bitrate || 0;
+              if (
+                height > highestHeight ||
+                (height === highestHeight && bitrate > highestBitrate)
+              ) {
+                highestHeight = height;
+                highestBitrate = bitrate;
+                highestIndex = index;
+              }
+            });
             setLevels(levelList);
-            setActiveLevel(hls.currentLevel >= 0 ? hls.currentLevel : 0);
+            if (highestIndex >= 0) {
+              hls.startLevel = highestIndex;
+              setActiveLevel(highestIndex);
+            } else {
+              setActiveLevel(hls.currentLevel >= 0 ? hls.currentLevel : 0);
+            }
             syncAudioTracks();
             syncSubtitleTracks();
             hls.subtitleDisplay = false;
@@ -1058,13 +1270,13 @@ export default function KinemaVideoPlayer({
                 ? video!.currentTime
                 : resumePositionRef.current;
             console.warn("Playback error:", errorData.details);
-            setError(
-              "This source stopped responding. Try again and Kinema will switch to another source."
-            );
+            setError({ kind: "playback", message: PLAYBACK_ERROR_MESSAGE });
             setLoading(false);
             setBuffering(false);
             pendingAudioSwitchRef.current = false;
             setSwitchingAudio(null);
+            pendingSourceSwitchRef.current = false;
+            setSwitchingSource(null);
           });
 
           hls.attachMedia(video!);
@@ -1097,15 +1309,35 @@ export default function KinemaVideoPlayer({
       } catch (streamError) {
         if (!cancelled) {
           console.warn("Stream resolution error:", streamError);
-          setError(
-            streamError instanceof Error && streamError.message
-              ? streamError.message
-              : "Could not load the stream."
-          );
+          let nextError: PlayerErrorState;
+          if (streamError instanceof StreamRequestError) {
+            if (streamError.code === "unavailable") {
+              nextError = {
+                kind: "unavailable",
+                message: streamError.message,
+                providers: streamError.providers,
+              };
+            } else if (streamError.code === "network") {
+              nextError = { kind: "network", message: streamError.message };
+            } else {
+              nextError = { kind: "error", message: streamError.message };
+            }
+          } else {
+            nextError = {
+              kind: "playback",
+              message:
+                streamError instanceof Error && streamError.message
+                  ? streamError.message
+                  : "This browser couldn't play this stream.",
+            };
+          }
+          setError(nextError);
           setLoading(false);
           setBuffering(false);
           pendingAudioSwitchRef.current = false;
           setSwitchingAudio(null);
+          pendingSourceSwitchRef.current = false;
+          setSwitchingSource(null);
         }
       }
     }
@@ -1122,7 +1354,7 @@ export default function KinemaVideoPlayer({
       hls?.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [started, sourceEndpoint, retryNonce, reloadNonce, startsMuted]);
+  }, [started, sourceEndpoint, retryNonce, reloadNonce, startsMuted, activeSourceId]);
 
   /* ----------------------------- audio options ------------------------- */
 
@@ -1232,6 +1464,42 @@ export default function KinemaVideoPlayer({
       if (match) setSelectedAudio(match);
     }
   }, [audioOptions, selectedAudio, activeAudioId]);
+
+  /* ----------------------------- source options ------------------------ */
+
+  const loadSources = useCallback(
+    async (refresh = false) => {
+      if (!started || sourcesLoadingRef.current) return;
+      sourcesLoadingRef.current = true;
+      const generation = sourcesRequestGenerationRef.current;
+      const isCurrent = () =>
+        generation === sourcesRequestGenerationRef.current;
+      setSourcesLoading(true);
+      setSourcesError(false);
+      try {
+        const result = await fetchSourceOptions(sourceEndpoint, { refresh });
+        if (!isCurrent()) return;
+        setSourceOptions(result.options);
+        setSourcesLoaded(true);
+      } catch {
+        if (!isCurrent()) return;
+        setSourcesError(true);
+        setSourcesLoaded(true);
+      } finally {
+        if (isCurrent()) {
+          sourcesLoadingRef.current = false;
+          setSourcesLoading(false);
+        }
+      }
+    },
+    [started, sourceEndpoint]
+  );
+
+  useEffect(() => {
+    if (!started || openMenu !== "quality") return;
+    if (sourcesLoaded || sourcesLoadingRef.current) return;
+    void loadSources();
+  }, [openMenu, started, sourcesLoaded, loadSources]);
 
   /* ------------------------------- actions ----------------------------- */
 
@@ -1431,6 +1699,61 @@ export default function KinemaVideoPlayer({
     ]
   );
 
+  const chooseSource = useCallback(
+    async (option: SourceOption) => {
+      setOpenMenu(null);
+      if (!option.available) return;
+      if (switchingSource || switchingAudio) return;
+      const currentSource = (providerId || activeSourceId || "").toLowerCase();
+      if (option.id.toLowerCase() === currentSource) {
+        showToast(`Source: ${option.label}`);
+        return;
+      }
+      const video = videoRef.current;
+      resumePositionRef.current =
+        video && video.currentTime > 0
+          ? video.currentTime
+          : resumePositionRef.current;
+      const wasPlaying = video ? !video.paused : resumePlayRef.current;
+      resumePlayRef.current = wasPlaying;
+      pendingSourceSwitchRef.current = true;
+      setSwitchingSource(option);
+      if (video && !video.paused) video.pause();
+      try {
+        await fetchStream(sourceEndpoint, { source: option.id });
+      } catch {
+        pendingSourceSwitchRef.current = false;
+        setSwitchingSource(null);
+        showToast(`${option.label} didn’t load — try another source`);
+        if (video && wasPlaying) video.play().catch(() => undefined);
+        return;
+      }
+      // A new source plays its own default audio.
+      setAudioRequest(null);
+      setSelectedAudio(null);
+      setActiveAudioId(null);
+      preferredAudioLanguageRef.current = null;
+      audioChosenRef.current = false;
+      if (activeSourceId === option.id) {
+        setReloadNonce((nonce) => nonce + 1);
+      } else {
+        setSelectedSource({
+          endpoint: sourceEndpoint,
+          id: option.id,
+          label: option.label,
+        });
+      }
+    },
+    [
+      activeSourceId,
+      providerId,
+      sourceEndpoint,
+      switchingAudio,
+      switchingSource,
+      showToast,
+    ]
+  );
+
   const buildDownloadUrl = useCallback(
     (height: number) => {
       const base = sourceEndpoint.replace(
@@ -1442,10 +1765,12 @@ export default function KinemaVideoPlayer({
       if (height > 0) params.set("quality", String(height));
       const audioId = selectedAudio?.id || activeAudioId;
       if (audioId) params.set("audio", audioId);
+      const sourceId = providerId || activeSourceId;
+      if (sourceId) params.set("source", sourceId);
       const queryString = params.toString();
       return `${pathname}${queryString ? `?${queryString}` : ""}`;
     },
-    [sourceEndpoint, selectedAudio, activeAudioId]
+    [sourceEndpoint, selectedAudio, activeAudioId, providerId, activeSourceId]
   );
 
   const startDownload = useCallback(
@@ -1565,13 +1890,21 @@ export default function KinemaVideoPlayer({
   }, []);
 
   const retry = useCallback(() => {
-    if (providerId) {
+    const failedSource = providerId || activeSourceId || "";
+    if (failedSource) {
       excludedRef.current = Array.from(
-        new Set([...excludedRef.current, providerId])
+        new Set([...excludedRef.current, failedSource])
       );
     }
+    if (selectedSource) setSelectedSource(null);
+    // Retrying moves to a fresh source, so its default audio applies.
+    setAudioRequest(null);
+    setSelectedAudio(null);
+    setActiveAudioId(null);
+    preferredAudioLanguageRef.current = null;
+    audioChosenRef.current = false;
     setRetryNonce((nonce) => nonce + 1);
-  }, [providerId]);
+  }, [providerId, activeSourceId, selectedSource]);
 
   const toggleMenu = useCallback((menu: Exclude<MenuId, null>) => {
     setOpenMenu((previous) => (previous === menu ? null : menu));
@@ -1581,6 +1914,7 @@ export default function KinemaVideoPlayer({
   /* ------------------------------ keyboard ----------------------------- */
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (subtitleDialogOpen) return;
     const target = event.target as HTMLElement;
     const tag = target.tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
@@ -1671,14 +2005,25 @@ export default function KinemaVideoPlayer({
   const bufferedPercent =
     duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
 
-  const qualityLabel =
-    qualityLevel >= 0
-      ? levels.find((level) => level.index === qualityLevel)?.label ?? "Auto"
-      : "Auto";
   const activeLevelLabel = levels.find(
     (level) => level.index === activeLevel && level.height > 0
   )?.label;
-  const hasQualityChoices = levels.length > 1;
+  const selectedLevelLabel =
+    qualityLevel >= 0
+      ? levels.find((level) => level.index === qualityLevel)?.label
+      : undefined;
+  const qualityLabel = selectedLevelLabel || activeLevelLabel || "Auto";
+  const qualityAriaLabel =
+    qualityLevel >= 0
+      ? qualityLabel
+      : activeLevelLabel
+        ? `Auto · ${activeLevelLabel}`
+        : "Auto";
+  const bestLevelHeight = levels.reduce(
+    (max, level) => Math.max(max, level.height || 0),
+    0
+  );
+  const displayedMaxHeight = bestLevelHeight || streamMaxHeight || 0;
   const captionsAvailable =
     hlsSubtitleTracks.length > 0 || externalSubtitles.length > 0;
 
@@ -1756,14 +2101,84 @@ export default function KinemaVideoPlayer({
     return activeAudioId === option.id;
   };
 
-  const downloadQualities = Array.from(
-    new Set(levels.map((level) => level.height).filter((height) => height > 0))
-  )
+  const currentSourceId = (providerId || activeSourceId || "").toLowerCase();
+  const sourceRows: SourceOption[] = [];
+  const sourceSeen = new Set<string>();
+  const addSourceRow = (option: SourceOption) => {
+    const id = option.id.toLowerCase();
+    if (!id || sourceSeen.has(id)) return;
+    sourceSeen.add(id);
+    sourceRows.push({ ...option, id });
+  };
+  // The source currently playing is always valid, even if a background probe
+  // failed transiently for it. Put it first so discovery can never mark the
+  // stream the viewer is watching as offline.
+  const discoveredCurrent = sourceOptions.find(
+    (option) => option.id.toLowerCase() === currentSourceId
+  );
+  if (currentSourceId && (provider || activeSourceId)) {
+    addSourceRow({
+      id: currentSourceId,
+      label:
+        activeSourceLabel ||
+        provider ||
+        discoveredCurrent?.label ||
+        currentSourceId,
+      available: true,
+      maxHeight: streamMaxHeight ?? discoveredCurrent?.maxHeight,
+      streamType: discoveredCurrent?.streamType,
+    });
+  }
+  for (const option of sourceOptions) addSourceRow(option);
+
+  const downloadHeights = new Set<number>();
+  levels.forEach((level) => {
+    if (level.height > 0) downloadHeights.add(level.height);
+  });
+  if (downloadHeights.size === 0 && streamMaxHeight && streamMaxHeight > 0) {
+    downloadHeights.add(streamMaxHeight);
+  }
+  const downloadQualities = Array.from(downloadHeights)
     .sort((a, b) => b - a)
-    .map((height) => ({ height, label: `${height}p` }));
+    .map((height) => ({
+      height,
+      label: formatQualityLabel(height) || `${height}p`,
+    }));
   if (downloadQualities.length === 0) {
     downloadQualities.push({ height: 0, label: "Best available" });
   }
+
+  const errorHeadline =
+    error?.kind === "unavailable"
+      ? "Missing reel"
+      : error?.kind === "network"
+        ? "No signal"
+        : error?.kind === "error"
+          ? "Projection hiccup"
+          : "Reel jammed";
+  const errorEyebrow =
+    error?.kind === "unavailable"
+      ? "Stream unavailable"
+      : error?.kind === "network"
+        ? "Connection dropped"
+        : error?.kind === "error"
+          ? "Something went wrong"
+          : "Playback stopped";
+  const errorBody =
+    error?.kind === "unavailable"
+      ? "We checked every source in the chain and none had a playable copy. Try again, or browse what’s new."
+      : error?.message || PLAYBACK_ERROR_MESSAGE;
+  const errorPrimaryLabel =
+    error?.kind === "unavailable"
+      ? "Check again"
+      : error?.kind === "playback" && (providerId || activeSourceId)
+        ? "Try another source"
+        : "Try again";
+  const errorBrowseHref = sourceEndpoint.includes("/api/stream/tv/")
+    ? "/shows"
+    : "/movies";
+  const subtitleLift =
+    controlsVisible || openMenu !== null || subtitleDialogOpen ? "5.5rem" : "0px";
 
   const ctrlButton =
     "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] text-white transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a0a0a] max-[359px]:w-7 sm:h-9 sm:w-9";
@@ -1772,7 +2187,7 @@ export default function KinemaVideoPlayer({
   // Menus float over the video on desktop; on narrow screens they drop
   // below the film frame so a short 16:9 player never clips them.
   const panelClass =
-    "hide-scrollbar absolute left-2 right-2 top-[calc(100%+8px)] z-40 max-h-[min(55vh,340px)] overflow-y-auto overscroll-contain rounded-[2px] border-2 border-white bg-[#0a0a0a] py-1 text-white shadow-[4px_4px_0_0_rgba(0,0,0,0.65)] sm:left-auto sm:right-3 sm:top-auto sm:bottom-[92px] sm:w-56";
+    "hide-scrollbar absolute left-2 right-2 top-[calc(100%+8px)] z-40 max-h-[min(55vh,340px)] overflow-y-auto overscroll-contain rounded-[2px] border-2 border-white bg-[#0a0a0a] py-1 text-white shadow-[4px_4px_0_0_rgba(0,0,0,0.65)] sm:left-auto sm:right-3 sm:top-auto sm:bottom-[92px] sm:w-64";
   const menuHeader =
     "px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.18em] text-white/50";
   const menuItem = (selected: boolean) =>
@@ -1786,6 +2201,7 @@ export default function KinemaVideoPlayer({
     !loading &&
     !buffering &&
     !switchingAudio &&
+    !switchingSource &&
     !playing;
 
   return (
@@ -1924,11 +2340,11 @@ export default function KinemaVideoPlayer({
                   videoRef.current && videoRef.current.currentTime > 0
                     ? videoRef.current.currentTime
                     : resumePositionRef.current;
-                setError(
-                  "This source stopped responding. Try again and Kinema will switch to another source."
-                );
+                setError({ kind: "playback", message: PLAYBACK_ERROR_MESSAGE });
                 setLoading(false);
                 setBuffering(false);
+                pendingSourceSwitchRef.current = false;
+                setSwitchingSource(null);
               }
             }}
           >
@@ -1947,6 +2363,21 @@ export default function KinemaVideoPlayer({
             ))}
           </video>
 
+          {/* Custom subtitle overlay: same style controls as the dialog preview */}
+          {subtitleText && captionKey !== "off" && !error && (
+            <div
+              className="kinema-subtitle-layer"
+              style={
+                subtitleStyleToCssVars(activeSubtitleStyle, {
+                  lift: subtitleLift,
+                }) as React.CSSProperties
+              }
+              aria-hidden="true"
+            >
+              <div className="kinema-subtitle-box">{subtitleText}</div>
+            </div>
+          )}
+
           {/* Top chips: title + source */}
           <div
             className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-start justify-between gap-2 p-2 transition-opacity duration-200 sm:p-3 ${
@@ -1964,17 +2395,19 @@ export default function KinemaVideoPlayer({
           </div>
 
           {/* Loading / buffering */}
-          {(loading || buffering || switchingAudio) && !error && (
+          {(loading || buffering || switchingAudio || switchingSource) && !error && (
             <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/35">
               <div className="player-spinner" aria-hidden="true" />
               <span className="rounded-[2px] border-2 border-white/25 bg-black/80 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.16em] text-white backdrop-blur-sm">
-                {switchingAudio
-                  ? `Switching to ${switchingAudio.label} audio…`
-                  : loading
-                    ? provider
-                      ? `Loading from ${provider}…`
-                      : "Loading stream…"
-                    : "Buffering…"}
+                {switchingSource
+                  ? `Switching to ${switchingSource.label}…`
+                  : switchingAudio
+                    ? `Switching to ${switchingAudio.label} audio…`
+                    : loading
+                      ? provider
+                        ? `Loading from ${provider}…`
+                        : "Loading stream…"
+                      : "Buffering…"}
               </span>
             </div>
           )}
@@ -2020,28 +2453,71 @@ export default function KinemaVideoPlayer({
             </div>
           )}
 
-          {/* Error */}
+          {/* Unavailable / error: a designed intermission, never a log dump */}
           {error && (
-            <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-4 bg-[#0a0a0a]/95 px-5 py-6 text-center">
-              <span className="flex h-11 w-11 items-center justify-center rounded-[2px] border-2 border-white/40 text-white">
-                <AlertIcon className="h-6 w-6" />
-              </span>
-              <div className="space-y-1.5">
-                <p className="font-display text-sm uppercase tracking-[0.04em] text-white sm:text-base">
-                  Playback unavailable
+            <div
+              role="alert"
+              aria-labelledby="player-error-title"
+              className="absolute inset-0 z-40 flex flex-col overflow-y-auto bg-[#0a0a0a]"
+            >
+              <div className="player-rail shrink-0" aria-hidden="true" />
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 px-3 py-3 text-center sm:gap-3 sm:px-6 sm:py-5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[2px] border-2 border-white/35 text-white sm:h-12 sm:w-12">
+                  <ReelOffIcon className="h-5 w-5 sm:h-6 sm:w-6" />
+                </span>
+                <div className="space-y-1">
+                  <p className="text-[9px] font-bold uppercase tracking-[0.2em] text-white/45 sm:text-[10px]">
+                    {errorEyebrow}
+                  </p>
+                  <p
+                    id="player-error-title"
+                    className="font-display text-base uppercase leading-none tracking-[0.02em] text-white sm:text-2xl"
+                  >
+                    {errorHeadline}
+                  </p>
+                </div>
+                <p className="mx-auto max-w-[46ch] text-[11px] leading-snug text-white/70 sm:text-sm sm:leading-relaxed">
+                  {errorBody}
                 </p>
-                <p className="mx-auto max-w-md text-xs leading-relaxed text-white/70 sm:text-sm">
-                  {error}
-                </p>
+                {error.kind === "unavailable" &&
+                  error.providers &&
+                  error.providers.length > 0 && (
+                    <div className="hidden max-w-full flex-wrap items-center justify-center gap-1.5 sm:flex">
+                      <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/40">
+                        Checked
+                      </span>
+                      {error.providers.map((name) => (
+                        <span
+                          key={name}
+                          className="inline-flex items-center gap-1 rounded-[2px] border border-white/20 bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.1em] text-white/65"
+                        >
+                          <span
+                            className="h-1 w-1 rounded-[1px] bg-white/40"
+                            aria-hidden="true"
+                          />
+                          {name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-2.5">
+                  <button
+                    type="button"
+                    onClick={retry}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-[2px] border-2 border-accent bg-accent px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.12em] text-on-accent transition-colors hover:border-accent-strong hover:bg-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a0a0a] sm:px-4 sm:py-2 sm:text-xs"
+                  >
+                    <ReplayIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                    {errorPrimaryLabel}
+                  </button>
+                  <Link
+                    href={errorBrowseHref}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-[2px] border-2 border-white/35 px-3 py-1.5 text-[10px] font-bold uppercase tracking-[0.12em] text-white/85 transition-colors hover:border-white hover:bg-white hover:text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a0a0a] sm:px-4 sm:py-2 sm:text-xs"
+                  >
+                    Browse latest
+                    <ChevronRightIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  </Link>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={retry}
-                className="inline-flex items-center gap-2 rounded-[2px] border-2 border-accent bg-accent px-4 py-2 text-xs font-bold uppercase tracking-[0.12em] text-on-accent transition-colors hover:border-accent-strong hover:bg-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a0a0a]"
-              >
-                <ReplayIcon className="h-4 w-4" />
-                {providerId ? "Try another source" : "Retry"}
-              </button>
             </div>
           )}
 
@@ -2189,8 +2665,8 @@ export default function KinemaVideoPlayer({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-                    {/* Quality */}
-                    {hasQualityChoices && (
+                    {/* Quality + sources */}
+                    {provider && (
                       <div className="relative">
                         <button
                           type="button"
@@ -2198,8 +2674,8 @@ export default function KinemaVideoPlayer({
                           onClick={() => toggleMenu("quality")}
                           aria-haspopup="menu"
                           aria-expanded={openMenu === "quality"}
-                          aria-label={`Video quality: ${qualityLabel}`}
-                          title="Video quality"
+                          aria-label={`Video quality: ${qualityAriaLabel}`}
+                          title="Quality and sources"
                           className={ctrlTextButton}
                         >
                           {qualityLabel}
@@ -2229,6 +2705,7 @@ export default function KinemaVideoPlayer({
                         <button
                           type="button"
                           data-menu-trigger
+                          ref={captionsButtonRef}
                           onClick={() => toggleMenu("captions")}
                           aria-haspopup="menu"
                           aria-expanded={openMenu === "captions"}
@@ -2325,54 +2802,146 @@ export default function KinemaVideoPlayer({
           )}
 
           {/* Settings menus (single overlay anchored to the film frame) */}
-          {openMenu === "quality" && hasQualityChoices && (
+          {openMenu === "quality" && provider && (
             <div
               data-player-menu
               role="menu"
-              aria-label="Video quality"
+              aria-label="Video quality and sources"
               className={panelClass}
             >
               <div className={menuHeader}>Quality</div>
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={qualityLevel === -1}
-                onClick={() => chooseQuality(-1)}
-                className={menuItem(qualityLevel === -1)}
-              >
-                <span>
-                  Auto{activeLevelLabel ? ` · ${activeLevelLabel}` : ""}
-                </span>
-                {qualityLevel === -1 && (
-                  <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
-                )}
-              </button>
-              {[...levels]
-                .sort(
-                  (a, b) => b.height - a.height || b.bitrate - a.bitrate
-                )
-                .map((level) => (
+              {levels.length > 1 ? (
+                <>
                   <button
-                    key={level.index}
                     type="button"
                     role="menuitemradio"
-                    aria-checked={qualityLevel === level.index}
-                    onClick={() => chooseQuality(level.index)}
-                    className={menuItem(qualityLevel === level.index)}
+                    aria-checked={qualityLevel === -1}
+                    onClick={() => chooseQuality(-1)}
+                    className={menuItem(qualityLevel === -1)}
                   >
-                    <span>{level.label}</span>
-                    <span className="flex items-center gap-2">
-                      {level.bitrate > 0 && (
-                        <span className="text-[10px] tabular-nums text-white/45">
-                          {Math.round(level.bitrate / 1000)}k
+                    <span>
+                      Auto{activeLevelLabel ? ` · ${activeLevelLabel}` : ""}
+                    </span>
+                    {qualityLevel === -1 && (
+                      <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
+                    )}
+                  </button>
+                  {[...levels]
+                    .sort(
+                      (a, b) => b.height - a.height || b.bitrate - a.bitrate
+                    )
+                    .map((level) => (
+                      <button
+                        key={level.index}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={qualityLevel === level.index}
+                        onClick={() => chooseQuality(level.index)}
+                        className={menuItem(qualityLevel === level.index)}
+                      >
+                        <span>{level.label}</span>
+                        <span className="flex items-center gap-2">
+                          {level.bitrate > 0 && (
+                            <span className="text-[10px] tabular-nums text-white/45">
+                              {Math.round(level.bitrate / 1000)}k
+                            </span>
+                          )}
+                          {qualityLevel === level.index && (
+                            <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
+                          )}
                         </span>
-                      )}
-                      {qualityLevel === level.index && (
+                      </button>
+                    ))}
+                </>
+              ) : (
+                <div className="flex items-center justify-between gap-3 px-3 py-2 text-sm text-white/75">
+                  <span>Best available</span>
+                  {displayedMaxHeight > 0 && (
+                    <span className="rounded-[2px] border border-white/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.1em] text-white/60">
+                      {formatQualityLabel(displayedMaxHeight)}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className={`${menuHeader} border-t-2 border-white/10`}>
+                Sources
+              </div>
+              {sourcesLoading && (
+                <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-[0.14em] text-white/45">
+                  Checking sources…
+                </div>
+              )}
+              {sourcesError && !sourcesLoading && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void loadSources(true)}
+                  className={`${menuItem(false)} text-xs text-white/60`}
+                >
+                  <span>Couldn’t check every source</span>
+                  <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-[#60a5fa]">
+                    Retry
+                  </span>
+                </button>
+              )}
+              {sourceRows.map((option) => {
+                const selected =
+                  option.id.toLowerCase() === currentSourceId;
+                const disabled = !option.available || Boolean(switchingSource);
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    disabled={disabled}
+                    onClick={() => void chooseSource(option)}
+                    className={`${menuItem(selected)} ${
+                      disabled
+                        ? "cursor-not-allowed opacity-45 hover:bg-transparent"
+                        : ""
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-[1px] border ${
+                          option.available
+                            ? selected
+                              ? "border-accent bg-accent"
+                              : "border-white/40"
+                            : "border-white/20"
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{option.label}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      {option.available && option.maxHeight ? (
+                        <span className="rounded-[2px] border border-white/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.08em] text-white/60">
+                          {formatQualityLabel(option.maxHeight) ||
+                            `${option.maxHeight}p`}
+                        </span>
+                      ) : !option.available ? (
+                        <span className="text-[9px] font-bold uppercase tracking-[0.1em] text-white/40">
+                          Offline
+                        </span>
+                      ) : null}
+                      {selected && (
                         <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
                       )}
                     </span>
                   </button>
-                ))}
+                );
+              })}
+              {!sourcesLoading &&
+                !sourcesError &&
+                sourcesLoaded &&
+                sourceRows.length <= 1 && (
+                  <div className="px-3 pb-2 pt-1 text-[11px] leading-relaxed text-white/45">
+                    No other sources came back for this title.
+                  </div>
+                )}
             </div>
           )}
 
@@ -2426,6 +2995,31 @@ export default function KinemaVideoPlayer({
                   </div>
                 )}
               </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpenMenu(null);
+                  setSubtitleDialogOpen(true);
+                  setControlsVisible(true);
+                }}
+                className={`${menuItem(false)} border-b-2 border-white/10`}
+              >
+                <span className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] border-2 border-white/40 text-[10px] font-bold leading-none text-white/85"
+                    style={{ fontFamily: "Georgia, serif" }}
+                  >
+                    Aa
+                  </span>
+                  Subtitle style
+                </span>
+                <span className="flex items-center gap-1 text-[10px] uppercase tracking-[0.08em] text-white/45">
+                  Customize
+                  <ChevronRightIcon className="h-4 w-4" />
+                </span>
+              </button>
               <button
                 type="button"
                 role="menuitemradio"
@@ -2648,6 +3242,17 @@ export default function KinemaVideoPlayer({
           )}
         </>
       )}
+
+      <SubtitleAppearanceDialog
+        open={subtitleDialogOpen}
+        style={activeSubtitleStyle}
+        onChange={(next) => setSubtitleStyle(next)}
+        onReset={() => setSubtitleStyle({ ...DEFAULT_SUBTITLE_STYLE })}
+        onClose={() => {
+          setSubtitleDialogOpen(false);
+          requestAnimationFrame(() => captionsButtonRef.current?.focus());
+        }}
+      />
     </div>
   );
 }

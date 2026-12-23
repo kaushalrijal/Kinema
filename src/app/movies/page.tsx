@@ -1,59 +1,76 @@
-"use client";
-
-import { useCallback, useEffect, useState } from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
-import { getPopularMovies } from "@/utils/request";
 import Card from "@/components/ui/cards/card";
-import SkeletonCard from "@/components/ui/cards/SkeletonCard";
 import Notice from "@/components/ui/feedback/Notice";
-import { Movie } from "@/types";
+import Pagination from "@/components/ui/Pagination";
+import { getLatestMovies } from "@/utils/request";
+import type { Movie } from "@/types";
 
-export default function MoviesPage() {
-  const [movies, setMovies] = useState<Movie[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-  const [attempt, setAttempt] = useState(0);
+export const metadata: Metadata = {
+  title: "Latest movies - Kinema",
+  description:
+    "The newest movie releases on Kinema, sorted by release date and updated throughout the day.",
+};
 
-  const fetchMovies = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(false);
-      const popularMovies = await getPopularMovies();
-      setMovies(popularMovies);
-    } catch (err) {
-      console.error("Error fetching movies:", err);
-      setError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+const MAX_PAGE = 500;
 
-  useEffect(() => {
-    fetchMovies();
-  }, [fetchMovies, attempt]);
+function parsePage(value: string | string[] | undefined) {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const parsed = Number.parseInt(raw || "1", 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return 1;
+  return Math.min(parsed, MAX_PAGE);
+}
+
+export default async function MoviesPage({
+  searchParams,
+}: {
+  searchParams?: { page?: string | string[] };
+}) {
+  const page = parsePage(searchParams?.page);
+  let movies: Movie[] = [];
+  let totalPages = 1;
+  let failed = false;
+
+  try {
+    const data = await getLatestMovies(page);
+    movies = data.results;
+    totalPages = data.totalPages;
+  } catch (error) {
+    console.error("Error fetching latest movies:", error);
+    failed = true;
+  }
+
+  const retryHref = page > 1 ? `/movies?page=${page}` : "/movies";
 
   return (
     <div className="container min-h-screen space-y-8 py-12">
-      <h1 className="page-title">Popular movies</h1>
+      <header className="space-y-3">
+        <h1 className="page-title">Latest movies</h1>
+        <p className="max-w-xl text-sm text-ink-2 sm:text-base">
+          Fresh releases, newest first.
+        </p>
+      </header>
 
-      {loading ? (
-        <div className="poster-grid">
-          {Array.from({ length: 20 }).map((_, index) => (
-            <SkeletonCard key={index} />
-          ))}
-        </div>
-      ) : error ? (
+      {failed ? (
         <Notice
           title="We couldn’t load the movies"
           body="Check your connection, then try again."
           action={
-            <button
-              type="button"
-              onClick={() => setAttempt((a) => a + 1)}
-              className="btn-primary"
-            >
+            // A plain anchor forces a fresh server request rather than a
+            // client-side retry against the same failed cache entry.
+            <a href={retryHref} className="btn-primary">
               Try again
-            </button>
+            </a>
+          }
+        />
+      ) : movies.length === 0 && page > totalPages ? (
+        <Notice
+          title="That reel ran out"
+          body="This page is past the newest releases we have."
+          action={
+            <Link href="/movies" className="btn-primary">
+              Back to page 1
+            </Link>
           }
         />
       ) : movies.length === 0 ? (
@@ -68,9 +85,9 @@ export default function MoviesPage() {
         />
       ) : (
         <>
-          <h2 className="sr-only">Popular movies list</h2>
+          <h2 className="sr-only">Latest movies list, page {page}</h2>
           <div className="poster-grid">
-            {movies.map((data) => (
+            {movies.map((data, index) => (
               <Card
                 key={data.id}
                 href={`/watch/movie/${data.id}`}
@@ -86,9 +103,15 @@ export default function MoviesPage() {
                     ? data.vote_average.toFixed(1)
                     : undefined
                 }
+                priority={index < 5}
               />
             ))}
           </div>
+          <Pagination
+            basePath="/movies"
+            currentPage={page}
+            totalPages={totalPages}
+          />
         </>
       )}
     </div>

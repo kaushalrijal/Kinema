@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { materializeStream, resolveMovieStream } from "@/lib/streamResolver";
+import { streamErrorResponse } from "@/lib/streamApi";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +10,7 @@ export async function GET(
 ) {
   const refresh = request.nextUrl.searchParams.get("refresh") === "1";
   const audio = request.nextUrl.searchParams.get("audio") || undefined;
+  const source = request.nextUrl.searchParams.get("source") || undefined;
   const exclude = (request.nextUrl.searchParams.get("exclude") || "")
     .split(",")
     .map((value) => value.trim())
@@ -19,6 +21,7 @@ export async function GET(
       refresh,
       exclude,
       audio,
+      source,
     });
     const payload = materializeStream(stream, request.nextUrl.origin);
 
@@ -28,14 +31,6 @@ export async function GET(
       },
     });
   } catch (error) {
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unable to resolve a movie stream",
-      },
-      { status: 502 }
-    );
+    return streamErrorResponse(error, `movie/${params.id}`);
   }
 }

@@ -10,6 +10,7 @@ import {
   resolveMovieStream,
   resolveTvStream,
 } from "@/lib/streamResolver";
+import { streamErrorResponse } from "@/lib/streamApi";
 import { BROWSER_USER_AGENT } from "@/lib/streamProxy";
 
 export const dynamic = "force-dynamic";
@@ -146,6 +147,7 @@ export async function GET(
   const season = searchParams.get("season") || "1";
   const episode = searchParams.get("episode") || "1";
   const audio = searchParams.get("audio") || undefined;
+  const source = searchParams.get("source") || undefined;
   const qualityRaw = Number(searchParams.get("quality") || 0);
   const quality =
     Number.isFinite(qualityRaw) && qualityRaw > 0 ? qualityRaw : undefined;
@@ -154,18 +156,10 @@ export async function GET(
   try {
     stream =
       mediaType === "tv"
-        ? await resolveTvStream(params.id, season, episode, { audio })
-        : await resolveMovieStream(params.id, { audio });
+        ? await resolveTvStream(params.id, season, episode, { audio, source })
+        : await resolveMovieStream(params.id, { audio, source });
   } catch (error) {
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unable to resolve a stream for download",
-      },
-      { status: 502 }
-    );
+    return streamErrorResponse(error, `download/${mediaType}/${params.id}`);
   }
 
   const materialized = materializeStream(stream, request.nextUrl.origin);
@@ -327,12 +321,15 @@ export async function GET(
     await firstPromise;
   } catch (error) {
     request.signal.removeEventListener("abort", killChild);
+    console.warn(
+      `[stream-api] download/${mediaType}/${params.id} could not start:`,
+      error
+    );
     return NextResponse.json(
       {
+        code: "error",
         error:
-          error instanceof Error
-            ? error.message
-            : "Unable to start the download",
+          "This download couldn't be started. Try another source or quality.",
       },
       { status: 502 }
     );

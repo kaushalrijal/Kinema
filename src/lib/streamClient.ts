@@ -31,8 +31,69 @@ export interface StreamResponse {
   audioTracks?: StreamAudioTrack[];
   activeAudioId?: string;
   preferredAudioLanguage?: string;
+  maxHeight?: number;
   expiresAt?: number;
   error?: string;
+}
+
+export interface SourceOption {
+  id: string;
+  label: string;
+  available: boolean;
+  maxHeight?: number;
+  streamType?: string;
+}
+
+export interface SourceDiscoveryResult {
+  options: SourceOption[];
+  complete: boolean;
+}
+
+export class StreamRequestError extends Error {
+  readonly code: string;
+  readonly providers: string[];
+
+  constructor(
+    message: string,
+    options?: { code?: string; providers?: string[] }
+  ) {
+    super(message);
+    this.name = "StreamRequestError";
+    this.code = options?.code || "error";
+    this.providers = options?.providers || [];
+  }
+}
+
+const NETWORK_ERROR_MESSAGE =
+  "We couldn't reach the stream service. Check your connection and try again.";
+const GENERIC_ERROR_MESSAGE =
+  "Something went wrong while finding a stream. Please try again.";
+const UNAVAILABLE_ERROR_MESSAGE =
+  "We checked every source and couldn't find a playable stream for this title.";
+
+interface ErrorPayload {
+  code?: string;
+  error?: string;
+  providers?: string[];
+}
+
+function parseJsonSafely<T>(response: Response): Promise<T | null> {
+  return response
+    .json()
+    .then((data) => data as T)
+    .catch(() => null);
+}
+
+function toStreamRequestError(payload: ErrorPayload | null): StreamRequestError {
+  if (payload?.code === "unavailable") {
+    return new StreamRequestError(payload.error || UNAVAILABLE_ERROR_MESSAGE, {
+      code: "unavailable",
+      providers: Array.isArray(payload.providers) ? payload.providers : [],
+    });
+  }
+  return new StreamRequestError(payload?.error || GENERIC_ERROR_MESSAGE, {
+    code: "error",
+  });
 }
 
 interface CacheEntry {
@@ -51,11 +112,16 @@ export interface AudioOptionsResult {
 }
 
 const STREAM_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
+const SOURCE_OPTIONS_CLIENT_TTL_MS = 2 * 60 * 1000;
 // Server-side provider resolution is bounded; keep a slightly larger client
 // timeout so a stalled request surfaces an error instead of hanging forever.
 const CLIENT_REQUEST_TIMEOUT_MS = 60000;
 const streamClientCache = new Map<string, CacheEntry>();
 const audioOptionsCache = new Map<string, AudioOptionsCacheEntry>();
+const sourceOptionsCache = new Map<
+  string,
+  { promise: Promise<SourceDiscoveryResult>; timestamp: number }
+>();
 const prefetchedMedia = new Set<string>();
 
 function parseAttribute(line: string, name: string) {
@@ -99,15 +165,15 @@ async function prefetchFirstMedia(data: StreamResponse) {
     : null;
 
   let videoUri: string | null = null;
-  let lowestHeight = Number.POSITIVE_INFINITY;
+  let highestHeight = -1;
   for (let i = 0; i < lines.length; i += 1) {
     if (!lines[i].startsWith("#EXT-X-STREAM-INF:")) continue;
     const nextLine = lines[i + 1];
     if (!nextLine || nextLine.startsWith("#")) continue;
     const resolution = lines[i].match(/RESOLUTION=\d+x(\d+)/);
-    const height = resolution ? Number(resolution[1]) : Number.POSITIVE_INFINITY;
-    if (height < lowestHeight) {
-      lowestHeight = height;
+    const height = resolution ? Number(resolution[1]) : 0;
+    if (height > highestHeight) {
+      highestHeight = height;
       videoUri = resolveUri(nextLine, base);
     }
   }
@@ -165,12 +231,18 @@ async function prefetchFirstMedia(data: StreamResponse) {
 
 export function fetchStream(
   endpoint: string,
-  options?: { refresh?: boolean; exclude?: string[]; audio?: string }
+  options?: {
+    refresh?: boolean;
+    exclude?: string[];
+    audio?: string;
+    source?: string;
+  }
 ): Promise<StreamResponse> {
   const now = Date.now();
   const exclude = options?.exclude ?? [];
   const audio = options?.audio || "";
-  const cacheKey = `${endpoint}|audio:${audio}`;
+  const source = options?.source?.trim().toLowerCase() || "";
+  const cacheKey = `${endpoint}|audio:${audio}|source:${source}`;
   const bypassCache = Boolean(options?.refresh) || exclude.length > 0;
   const cached = streamClientCache.get(cacheKey);
 
@@ -186,25 +258,97 @@ export function fetchStream(
   if (options?.refresh) params.set("refresh", "1");
   if (exclude.length > 0) params.set("exclude", exclude.join(","));
   if (audio) params.set("audio", audio);
+  if (source) params.set("source", source);
   const query = params.toString();
   const url = `${endpoint}${query ? `${endpoint.includes("?") ? "&" : "?"}${query}` : ""}`;
 
   const promise = fetchWithTimeout(url, CLIENT_REQUEST_TIMEOUT_MS)
     .then(async (response) => {
-      const data = (await response.json()) as StreamResponse;
-      if (!response.ok || !data.streamUrl) {
-        throw new Error(data.error || "No playable stream was found.");
+      const data = (await parseJsonSafely<
+        StreamResponse & ErrorPayload
+      >(response)) as (StreamResponse & ErrorPayload) | null;
+      if (!data) {
+        throw new StreamRequestError(NETWORK_ERROR_MESSAGE, {
+          code: "network",
+        });
       }
-      return data;
+      if (!response.ok || !data.streamUrl) {
+        throw toStreamRequestError(data);
+      }
+      return data as StreamResponse;
     })
     .catch((error) => {
       if (streamClientCache.get(cacheKey)?.promise === promise) {
         streamClientCache.delete(cacheKey);
       }
-      throw error;
+      if (error instanceof StreamRequestError) throw error;
+      throw new StreamRequestError(NETWORK_ERROR_MESSAGE, {
+        code: "network",
+      });
     });
 
   streamClientCache.set(cacheKey, { promise, timestamp: now });
+  return promise;
+}
+
+export function fetchSourceOptions(
+  sourceEndpoint: string,
+  options?: { refresh?: boolean }
+): Promise<SourceDiscoveryResult> {
+  const base = sourceEndpoint.replace(
+    "/api/stream/",
+    "/api/stream/sources/"
+  );
+  const params = new URLSearchParams();
+  if (options?.refresh) params.set("refresh", "1");
+  const query = params.toString();
+  const url = `${base}${query ? `${base.includes("?") ? "&" : "?"}${query}` : ""}`;
+  const now = Date.now();
+  const cached = sourceOptionsCache.get(url);
+  if (
+    !options?.refresh &&
+    cached &&
+    now - cached.timestamp < SOURCE_OPTIONS_CLIENT_TTL_MS
+  ) {
+    return cached.promise;
+  }
+  if (options?.refresh) sourceOptionsCache.delete(url);
+
+  const promise = fetchWithTimeout(url, 20000)
+    .then(async (response) => {
+      const data = await parseJsonSafely<
+        SourceDiscoveryResult & ErrorPayload
+      >(response);
+      if (!data) {
+        throw new StreamRequestError(NETWORK_ERROR_MESSAGE, {
+          code: "network",
+        });
+      }
+      if (!response.ok || !Array.isArray(data.options)) {
+        throw toStreamRequestError(data);
+      }
+      const result: SourceDiscoveryResult = {
+        options: data.options,
+        complete: data.complete !== false,
+      };
+      // A partial discovery (a provider timed out) is not cached on the
+      // client so the next visit picks up its freshly warmed server result.
+      if (!result.complete && sourceOptionsCache.get(url)?.promise === promise) {
+        sourceOptionsCache.delete(url);
+      }
+      return result;
+    })
+    .catch((error) => {
+      if (sourceOptionsCache.get(url)?.promise === promise) {
+        sourceOptionsCache.delete(url);
+      }
+      if (error instanceof StreamRequestError) throw error;
+      throw new StreamRequestError(NETWORK_ERROR_MESSAGE, {
+        code: "network",
+      });
+    });
+
+  sourceOptionsCache.set(url, { promise, timestamp: now });
   return promise;
 }
 

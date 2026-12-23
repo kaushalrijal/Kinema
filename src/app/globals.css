@@ -309,6 +309,11 @@ body {
   border: 2px solid #ffffff;
 }
 
+.kinema-player {
+  /* Subtitle sizes scale with the film frame, not the page. */
+  container-type: inline-size;
+}
+
 .kinema-player:fullscreen,
 .kinema-player:-webkit-full-screen {
   width: 100vw;
@@ -323,6 +328,105 @@ body {
   color: #ffffff;
   font-family: 'Poppins', system-ui, sans-serif;
   line-height: 1.35;
+}
+
+/* Custom subtitle overlay: the browser only loads cues (mode="hidden");
+   Kinema paints them so every appearance control applies live. */
+.kinema-subtitle-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 5%;
+  padding-bottom: calc(var(--sub-bottom, 8%) + var(--sub-lift, 0px));
+  pointer-events: none;
+}
+
+.kinema-subtitle-box {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.12em 0.45em;
+  border-radius: 2px;
+  background: var(--sub-bg, rgba(10, 10, 10, 0.78));
+  color: var(--sub-color, #ffffff);
+  font-family: var(--sub-font, 'Poppins', system-ui, sans-serif);
+  font-size: calc(clamp(12px, 2.6cqi, 22px) * var(--sub-size, 1));
+  font-weight: var(--sub-weight, 600);
+  line-height: var(--sub-line-height, 1.35);
+  text-align: center;
+  text-shadow: var(--sub-shadow, none);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  animation: subtitle-in 0.12s ease-out;
+}
+
+@keyframes subtitle-in {
+  from {
+    opacity: 0.7;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kinema-subtitle-box {
+    animation: none;
+  }
+}
+
+.kinema-subtitle-preview {
+  container-type: inline-size;
+}
+
+.kinema-subtitle-preview .kinema-subtitle-box {
+  font-size: calc(clamp(11px, 4.4cqi, 22px) * var(--sub-size, 1));
+}
+
+/* Subtitle style dialog sliders: white track, action-blue head, hard edges. */
+.kinema-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 20px;
+  background: transparent;
+}
+
+.kinema-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.kinema-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  height: 14px;
+  width: 8px;
+  border-radius: 1px;
+  background: #3b82f6;
+  border: 2px solid #ffffff;
+}
+
+.kinema-range::-moz-range-track {
+  height: 4px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.kinema-range::-moz-range-thumb {
+  height: 14px;
+  width: 8px;
+  border-radius: 1px;
+  background: #3b82f6;
+  border: 2px solid #ffffff;
+}
+
+.kinema-range:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
 }
 
 @layer utilities {

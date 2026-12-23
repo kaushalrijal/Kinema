@@ -11,9 +11,19 @@ interface CardProps {
   Title: React.ReactNode;
   Year?: React.ReactNode;
   Rating?: React.ReactNode;
+  /** Eager-load the poster (first row above the fold). */
+  priority?: boolean;
 }
 
-const Card: React.FC<CardProps> = ({ href, Img, Type, Title, Year, Rating }) => {
+const Card: React.FC<CardProps> = ({
+  href,
+  Img,
+  Type,
+  Title,
+  Year,
+  Rating,
+  priority = false,
+}) => {
   const poster = Img ? `https://image.tmdb.org/t/p/w500${Img}` : null;
 
   return (
@@ -32,6 +42,7 @@ const Card: React.FC<CardProps> = ({ href, Img, Type, Title, Year, Rating }) => 
             fill
             className="object-cover"
             sizes="(max-width: 640px) 50vw, (max-width: 768px) 33vw, (max-width: 1024px) 25vw, 20vw"
+            priority={priority}
             unoptimized
           />
         ) : (

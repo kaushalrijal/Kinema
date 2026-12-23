@@ -2,23 +2,61 @@ import crypto from "crypto";
 import {
   BROWSER_USER_AGENT,
   PROXY_HEADERS,
+  PROXY_PROVIDERS,
+  type ProxyProvider,
   materializeOrigin,
   rewritePlaylistThroughProxy,
   signProxyUrl,
 } from "./streamProxy";
 
+/**
+ * Quality-first provider order. Providers known to serve higher-resolution
+ * masters come first; the player's Source menu lets the viewer override this
+ * per title from the discovered source list.
+ */
 export const STREAM_PROVIDER_ORDER = [
-  "vixsrc",
   "lookmovie",
-  "castle",
   "watchout",
+  "vixsrc",
+  "castle",
   "meowtv",
 ] as const;
+
+export type StreamProviderId = (typeof STREAM_PROVIDER_ORDER)[number];
+
+export const TV_PROVIDER_ORDER: StreamProviderId[] = [
+  "watchout",
+  "meowtv",
+  "vixsrc",
+  "castle",
+];
 
 const VIXSRC_ORIGIN = "https://vixsrc.to";
 const STREAM_RESOLVE_TIMEOUT_MS = 8000;
 const STREAM_CACHE_TTL_MS = 10 * 60 * 1000;
+const PROVIDER_CACHE_TTL_MS = 5 * 60 * 1000;
 const TMDB_META_TTL_MS = 24 * 60 * 60 * 1000;
+const SOURCE_DISCOVERY_TTL_MS = 5 * 60 * 1000;
+const SOURCE_DISCOVERY_PARTIAL_TTL_MS = 45 * 1000;
+const SOURCE_DISCOVERY_BUDGET_MS = 9000;
+
+/**
+ * Thrown when the provider chain was exhausted without a playable stream.
+ * Carries only public provider labels so the UI can talk about what was
+ * checked; technical failure details stay in the server logs.
+ */
+export class StreamUnavailableError extends Error {
+  readonly code = "unavailable" as const;
+  readonly checkedProviders: string[];
+  readonly technicalDetails?: string;
+
+  constructor(checkedProviders: string[], technicalDetails?: string) {
+    super("No playable stream was found for this title.");
+    this.name = "StreamUnavailableError";
+    this.checkedProviders = checkedProviders;
+    this.technicalDetails = technicalDetails;
+  }
+}
 
 export interface AudioTrack {
   label: string;
@@ -54,6 +92,7 @@ export interface ResolvedStream {
   audioTracks: AudioTrack[];
   activeAudioId?: string;
   preferredAudioLanguage?: string;
+  maxHeight?: number;
   expiresAt: number;
 }
 
@@ -66,6 +105,7 @@ interface ProviderResult {
   audioTracks: AudioTrack[];
   activeAudioId?: string;
   preferredAudioLanguage?: string;
+  maxHeight?: number;
   expiresAt?: number;
 }
 
@@ -106,6 +146,19 @@ type ResolverGlobal = typeof globalThis & {
     string,
     { value: MeowStreamInfo; expiresAt: number }
   >;
+  __kinemaProviderCache?: Map<
+    string,
+    { value: ProviderResult; expiresAt: number }
+  >;
+  __kinemaProviderInFlight?: Map<string, Promise<ProviderResult>>;
+  __kinemaSourceDiscoveryCache?: Map<
+    string,
+    { value: SourceDiscoveryResult; expiresAt: number }
+  >;
+  __kinemaSourceDiscoveryInFlight?: Map<
+    string,
+    Promise<SourceDiscoveryResult>
+  >;
 };
 
 const resolverGlobal = globalThis as ResolverGlobal;
@@ -144,6 +197,30 @@ const meowStreamCache =
   (resolverGlobal.__kinemaMeowStreamCache = new Map<
     string,
     { value: MeowStreamInfo; expiresAt: number }
+  >());
+const providerCache =
+  resolverGlobal.__kinemaProviderCache ??
+  (resolverGlobal.__kinemaProviderCache = new Map<
+    string,
+    { value: ProviderResult; expiresAt: number }
+  >());
+const providerInFlight =
+  resolverGlobal.__kinemaProviderInFlight ??
+  (resolverGlobal.__kinemaProviderInFlight = new Map<
+    string,
+    Promise<ProviderResult>
+  >());
+const sourceDiscoveryCache =
+  resolverGlobal.__kinemaSourceDiscoveryCache ??
+  (resolverGlobal.__kinemaSourceDiscoveryCache = new Map<
+    string,
+    { value: SourceDiscoveryResult; expiresAt: number }
+  >());
+const sourceDiscoveryInFlight =
+  resolverGlobal.__kinemaSourceDiscoveryInFlight ??
+  (resolverGlobal.__kinemaSourceDiscoveryInFlight = new Map<
+    string,
+    Promise<SourceDiscoveryResult>
   >());
 
 const EXTERNAL_SUBTITLE_TTL_MS = 30 * 60 * 1000;
@@ -524,6 +601,76 @@ function rewriteMasterPlaylist(playlist: string, playlistUrl: string) {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Quality helpers — no upper cap: 1080p, 1440p, 4K (2160p), 8K (4320p), ...  */
+/* -------------------------------------------------------------------------- */
+
+/** Parse a provider's quality key (e.g. "1080p", "4K", "2160p", "8k"). */
+function parseQualityHeight(value: string): number | null {
+  const raw = String(value || "").trim().toLowerCase();
+  if (!raw) return null;
+  if (/^(8k|uhd-?8k|4320p?)$/.test(raw) || /\b8k\b/.test(raw)) return 4320;
+  if (/^(4k|uhd|fhd-?4k|2160p?)$/.test(raw) || /\b4k\b/.test(raw)) return 2160;
+  if (/^(2k|1440p?|qhd)$/.test(raw) || /\b2k\b/.test(raw)) return 1440;
+  const match = raw.match(/(\d{3,4})\s*p?\b/);
+  if (match) {
+    const height = Number(match[1]);
+    if (height >= 144 && height <= 8640) return height;
+  }
+  return null;
+}
+
+function widthForHeight(height: number) {
+  const width = Math.round((height * 16) / 9 / 2) * 2;
+  return Math.max(2, width);
+}
+
+function bandwidthForHeight(height: number) {
+  const known: Record<number, number> = {
+    360: 800_000,
+    480: 1_400_000,
+    540: 1_800_000,
+    720: 2_800_000,
+    1080: 5_000_000,
+    1440: 9_000_000,
+    2160: 20_000_000,
+    4320: 80_000_000,
+  };
+  if (known[height]) return known[height];
+  return Math.max(500_000, Math.round(height * height * 4.2));
+}
+
+function maxHeightFromPlaylist(playlist?: string | null): number {
+  if (!playlist) return 0;
+  let max = 0;
+  for (const match of Array.from(playlist.matchAll(/RESOLUTION=\d+x(\d+)/g))) {
+    const height = Number(match[1]);
+    if (Number.isFinite(height) && height > max) max = height;
+  }
+  return max;
+}
+
+/** Look for a resolution hint in URLs like .../720/index.m3u8 or 1080p.mp4. */
+function heightHintFromUrl(url?: string | null): number {
+  if (!url) return 0;
+  const knownHeights = [144, 240, 360, 480, 540, 576, 720, 1080, 1440, 2160, 4320];
+  let pathname = url;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    // Keep the raw string.
+  }
+  for (const match of Array.from(pathname.matchAll(/\/(\d{3,4})(?:\/|$)/g))) {
+    const height = Number(match[1]);
+    if (knownHeights.includes(height)) return height;
+  }
+  for (const match of Array.from(pathname.matchAll(/(?:^|[^0-9])(\d{3,4})p(?:[^a-z0-9]|$)/gi))) {
+    const height = Number(match[1]);
+    if (knownHeights.includes(height)) return height;
+  }
+  return 0;
+}
+
+/* -------------------------------------------------------------------------- */
 /* TMDB metadata (title lookup for providers that search by name)              */
 /* -------------------------------------------------------------------------- */
 
@@ -718,6 +865,7 @@ async function resolveVixSrc(
         preferredAudioLanguage: preferredAudio
           ? normalizeLanguage(preferredAudio.language || preferredAudio.label).code
           : undefined,
+        maxHeight: maxHeightFromPlaylist(playlist) || undefined,
         expiresAt,
       };
     } catch (error) {
@@ -736,18 +884,6 @@ async function resolveVixSrc(
 /* -------------------------------------------------------------------------- */
 
 const LOOKMOVIE_QUALITY_ORDER = ["1080p", "720p", "480p", "360p"];
-const LOOKMOVIE_BANDWIDTH: Record<string, number> = {
-  "1080p": 5_000_000,
-  "720p": 2_800_000,
-  "480p": 1_400_000,
-  "360p": 800_000,
-};
-const LOOKMOVIE_RESOLUTION: Record<string, string> = {
-  "1080p": "1920x1080",
-  "720p": "1280x720",
-  "480p": "854x480",
-  "360p": "640x360",
-};
 
 function qualityRank(quality: string) {
   const index = LOOKMOVIE_QUALITY_ORDER.indexOf(quality.toLowerCase());
@@ -769,22 +905,26 @@ async function resolveLookMovie(
 
   const exactIdMatches: any[] = [];
   const exactTitleMatches: any[] = [];
-  for (const title of meta.titles.slice(0, 4)) {
-    let data: any;
-    try {
-      data = await fetchJson<any>(
+  const titleQueries = meta.titles.slice(0, 4);
+  // Query all candidate titles in parallel so misses fail fast instead of
+  // stacking sequential request timeouts.
+  const responses = await Promise.all(
+    titleQueries.map((title) =>
+      fetchJson<any>(
         `https://lmscript.xyz/v1/movies?filters[q]=${encodeURIComponent(
           title
         )}&expand=streams`,
         {},
-        7000
-      );
-    } catch {
-      continue;
-    }
+        6000
+      ).catch(() => null)
+    )
+  );
 
+  for (let queryIndex = 0; queryIndex < responses.length; queryIndex += 1) {
+    const data = responses[queryIndex];
     const items = data?.items;
     if (!Array.isArray(items)) continue;
+    const queryTitle = titleQueries[queryIndex];
 
     for (const item of items) {
       if (!item || typeof item !== "object") continue;
@@ -800,7 +940,9 @@ async function resolveLookMovie(
       // resolve to the wrong film.
       if (item.tmdb_prefix || item.tmdb_id) continue;
       const candidateTitle = normalizeTitle(String(item.title || ""));
-      if (!candidateTitle || candidateTitle !== normalizeTitle(title)) continue;
+      if (!candidateTitle || candidateTitle !== normalizeTitle(queryTitle)) {
+        continue;
+      }
       const itemYear =
         Number(item.year) ||
         yearFromTimestamp(item.date) ||
@@ -814,7 +956,6 @@ async function resolveLookMovie(
       }
       exactTitleMatches.push(item);
     }
-    if (exactIdMatches.length > 0) break;
   }
 
   const matched = exactIdMatches[0] ?? exactTitleMatches[0] ?? null;
@@ -827,53 +968,62 @@ async function resolveLookMovie(
     matched.streams && typeof matched.streams === "object"
       ? matched.streams
       : {};
-  const qualities = Object.keys(rawStreams)
+  const variants = Object.keys(rawStreams)
     .filter(
       (quality) =>
         typeof rawStreams[quality] === "string" &&
         rawStreams[quality].startsWith("http")
     )
-    .sort((a, b) => qualityRank(a) - qualityRank(b));
+    .map((quality) => {
+      const height = parseQualityHeight(quality) ?? 0;
+      return {
+        quality,
+        url: rawStreams[quality] as string,
+        height,
+      };
+    })
+    .sort(
+      (a, b) =>
+        (b.height || 0) - (a.height || 0) ||
+        qualityRank(a.quality) - qualityRank(b.quality)
+    );
 
-  if (qualities.length === 0) {
+  if (variants.length === 0) {
     throw new Error("LookMovie returned no playable streams");
   }
 
-  const variants = qualities.map((quality) => ({
-    quality,
-    url: rawStreams[quality] as string,
-  }));
-
-  if (variants.length === 1) {
-    return {
-      provider: "LookMovie",
-      streamUrl: variants[0].url,
-      streamType: "hls",
-      subtitles: [],
-      audioTracks: [],
-    };
-  }
-
-  // Present the per-quality media playlists as one synthetic master so the
-  // player gets a real quality selector and ABR can pick between them.
+  // Always present the per-quality media playlists as one synthetic master
+  // (even for a single quality) so the player knows the resolution and the
+  // download menu can request it. There is no upper cap: 1080p, 1440p, 4K,
+  // 8K or any other quality LookMovie lists is exposed.
   const master = [
     "#EXTM3U",
     "#EXT-X-VERSION:3",
-    ...variants.flatMap((variant) => [
-      `#EXT-X-STREAM-INF:BANDWIDTH=${
-        LOOKMOVIE_BANDWIDTH[variant.quality.toLowerCase()] || 1_500_000
-      },RESOLUTION=${
-        LOOKMOVIE_RESOLUTION[variant.quality.toLowerCase()] || "854x480"
-      }`,
-      variant.url,
-    ]),
+    ...variants.flatMap((variant) => {
+      const bandwidth = variant.height
+        ? bandwidthForHeight(variant.height)
+        : 1_500_000;
+      const resolution = variant.height
+        ? `,RESOLUTION=${widthForHeight(variant.height)}x${variant.height}`
+        : "";
+      return [
+        `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth}${resolution}`,
+        variant.url,
+      ];
+    }),
   ].join("\n");
+
+  const maxHeight = variants.reduce(
+    (max, variant) => Math.max(max, variant.height || 0),
+    0
+  );
 
   return {
     provider: "LookMovie",
     streamUrl: variants[0].url,
     streamType: "hls",
     masterPlaylist: master,
+    maxHeight: maxHeight || undefined,
     subtitles: [],
     audioTracks: [],
   };
@@ -1338,6 +1488,7 @@ async function resolveCastle(
     subtitles,
     audioTracks,
     activeAudioId: usedLanguageId ? `castle:${usedLanguageId}` : undefined,
+    maxHeight: heightHintFromUrl(streamUrl) || undefined,
   };
 }
 
@@ -1450,6 +1601,8 @@ async function resolveWatchOut(
     preferredAudioLanguage: preferredAudio
       ? normalizeLanguage(preferredAudio.language || preferredAudio.label).code
       : undefined,
+    maxHeight:
+      maxHeightFromPlaylist(master) || heightHintFromUrl(streamUrl) || undefined,
   };
 }
 
@@ -1621,6 +1774,30 @@ async function fetchMeowServerStream(
   return info;
 }
 
+function meowProviderResult(info: MeowStreamInfo, server: string): ProviderResult {
+  const isAuto = /^auto$/i.test(info.language);
+  const norm = normalizeLanguage(info.language);
+  const label = isAuto
+    ? "Original (Auto)"
+    : info.language || norm.name || "Original";
+
+  return {
+    provider: "MeowTV",
+    streamUrl: signProxyUrl("meowtv", info.url, info.referer),
+    streamType: info.isHls ? "hls" : "mp4",
+    subtitles: [],
+    audioTracks: [
+      {
+        label,
+        language: isAuto ? "und" : norm.code,
+        isDefault: true,
+      },
+    ],
+    activeAudioId: `meowtv:${server}`,
+    maxHeight: heightHintFromUrl(info.url) || undefined,
+  };
+}
+
 async function resolveMeowTV(
   mediaType: "movie" | "tv",
   tmdbId: string,
@@ -1628,61 +1805,112 @@ async function resolveMeowTV(
   episode?: string,
   preferredServer?: string
 ): Promise<ProviderResult> {
-  const servers = preferredServer ? [preferredServer] : MEOWTV_SERVERS;
-  const attemptsPerServer = preferredServer ? 2 : 1;
-  const deadline = Date.now() + MEOWTV_RESOLVE_BUDGET_MS;
-
-  for (const server of servers) {
-    let lastError: unknown = null;
-    for (let attempt = 0; attempt < attemptsPerServer; attempt += 1) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      try {
-        const info = await withTimeout(
-          fetchMeowServerStream(
-            mediaType,
-            tmdbId,
-            season,
-            episode,
-            server
-          ),
-          Math.min(MEOWTV_RESOLVE_ATTEMPT_TIMEOUT_MS, remaining),
-          "MeowTV request timed out"
-        );
-        const isAuto = /^auto$/i.test(info.language);
-        const norm = normalizeLanguage(info.language);
-        const label = isAuto
-          ? "Original (Auto)"
-          : info.language || norm.name || "Original";
-
-        return {
-          provider: "MeowTV",
-          streamUrl: signProxyUrl("meowtv", info.url, info.referer),
-          streamType: info.isHls ? "hls" : "mp4",
-          subtitles: [],
-          audioTracks: [
-            {
-              label,
-              language: isAuto ? "und" : norm.code,
-              isDefault: true,
-            },
-          ],
-          activeAudioId: `meowtv:${server}`,
-        };
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    if (preferredServer) {
-      throw lastError instanceof Error
-        ? lastError
-        : new Error("MeowTV audio source unavailable");
-    }
-    if (Date.now() >= deadline) break;
-    // Try the next MeowTV server.
+  if (preferredServer) {
+    const info = await withTimeout(
+      fetchMeowServerStream(
+        mediaType,
+        tmdbId,
+        season,
+        episode,
+        preferredServer
+      ),
+      MEOWTV_RESOLVE_ATTEMPT_TIMEOUT_MS,
+      "MeowTV request timed out"
+    );
+    return meowProviderResult(info, preferredServer);
   }
 
-  throw new Error("MeowTV has no stream for this title");
+  const servers = MEOWTV_SERVERS;
+  // Race all MeowTV servers in parallel instead of walking them sequentially
+  // (one stalled server used to add 12s before the next was even tried).
+  // When a lower-priority server answers first, give higher-priority servers
+  // a short grace window so English still wins when it is reachable.
+  return new Promise<ProviderResult>((resolve, reject) => {
+    let settled = false;
+    let failures = 0;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    const results = new Array<MeowStreamInfo | null>(servers.length).fill(null);
+    const failed = new Array<boolean>(servers.length).fill(false);
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(budgetTimer);
+      if (graceTimer) clearTimeout(graceTimer);
+      for (let index = 0; index < servers.length; index += 1) {
+        const info = results[index];
+        if (info) {
+          resolve(meowProviderResult(info, servers[index]));
+          return;
+        }
+      }
+      reject(new Error("MeowTV has no stream for this title"));
+    };
+
+    const maybeFinish = () => {
+      if (settled) return;
+      let bestIndex = -1;
+      for (let index = 0; index < servers.length; index += 1) {
+        if (results[index]) {
+          bestIndex = index;
+          break;
+        }
+      }
+      if (bestIndex === -1) return;
+      // All higher-priority servers have already answered (failed) -> done.
+      let higherPending = false;
+      for (let index = 0; index < bestIndex; index += 1) {
+        if (!results[index] && !failed[index]) higherPending = true;
+      }
+      if (!higherPending) {
+        finish();
+        return;
+      }
+      if (!graceTimer) {
+        graceTimer = setTimeout(finish, 900);
+      }
+    };
+
+    const budgetTimer = setTimeout(() => {
+      if (settled) return;
+      // If something answered by now, prefer it over timing out.
+      if (results.some(Boolean)) {
+        finish();
+      } else if (!settled) {
+        settled = true;
+        if (graceTimer) clearTimeout(graceTimer);
+        reject(new Error("MeowTV request timed out"));
+      }
+    }, MEOWTV_RESOLVE_BUDGET_MS);
+
+    servers.forEach((server, index) => {
+      withTimeout(
+        fetchMeowServerStream(mediaType, tmdbId, season, episode, server),
+        MEOWTV_RESOLVE_ATTEMPT_TIMEOUT_MS,
+        "MeowTV request timed out"
+      ).then(
+        (info) => {
+          if (settled) return;
+          results[index] = info;
+          maybeFinish();
+        },
+        () => {
+          if (settled) return;
+          failed[index] = true;
+          failures += 1;
+          maybeFinish();
+          if (failures === servers.length) {
+            if (!settled) {
+              settled = true;
+              clearTimeout(budgetTimer);
+              if (graceTimer) clearTimeout(graceTimer);
+              reject(new Error("MeowTV has no stream for this title"));
+            }
+          }
+        }
+      );
+    });
+  });
 }
 
 async function discoverMeowAudio(
@@ -1803,37 +2031,130 @@ const PROVIDERS: Record<
   },
 };
 
+function providerOrderFor(mediaType: "movie" | "tv"): StreamProviderId[] {
+  return mediaType === "tv"
+    ? [...TV_PROVIDER_ORDER]
+    : [...STREAM_PROVIDER_ORDER];
+}
+
+function providerCacheKey(ctx: ProviderContext, id: string) {
+  return `${cacheKey(ctx.mediaType, ctx.tmdbId, ctx.season, ctx.episode)}|provider:${id}`;
+}
+
+async function resolveProviderCached(
+  ctx: ProviderContext,
+  id: StreamProviderId,
+  refresh = false
+): Promise<ProviderResult> {
+  const provider = PROVIDERS[id];
+  const key = providerCacheKey(ctx, id);
+
+  if (refresh) {
+    providerCache.delete(key);
+    providerInFlight.delete(key);
+  }
+
+  const now = Date.now();
+  const cached = providerCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.value;
+
+  const pending = providerInFlight.get(key);
+  if (pending) return pending;
+
+  const promise = provider
+    .resolve(ctx)
+    .then((result) => {
+      const tokenExpiry = Number.isFinite(result.expiresAt)
+        ? (result.expiresAt as number) - 60_000
+        : now + PROVIDER_CACHE_TTL_MS;
+      const expiresAt = Math.min(now + PROVIDER_CACHE_TTL_MS, tokenExpiry);
+      if (expiresAt > Date.now()) {
+        providerCache.set(key, { value: result, expiresAt });
+      }
+      return result;
+    })
+    .finally(() => {
+      if (providerInFlight.get(key) === promise) {
+        providerInFlight.delete(key);
+      }
+    });
+
+  providerInFlight.set(key, promise);
+  return promise;
+}
+
 async function resolveAcrossProviders(
   ctx: ProviderContext,
-  exclude: string[]
+  exclude: string[],
+  options?: { refresh?: boolean }
 ): Promise<ProviderResult> {
-  const excluded = new Set(exclude.map((value) => value.toLowerCase()));
-  const order = STREAM_PROVIDER_ORDER.filter((id) => {
+  const excluded = new Set(
+    exclude.map((value) => value.trim().toLowerCase()).filter(Boolean)
+  );
+  const order = providerOrderFor(ctx.mediaType).filter((id) => {
     const provider = PROVIDERS[id];
     if (ctx.mediaType === "tv" && !provider.supportsTv) return false;
     return !excluded.has(id);
   });
 
+  // If every provider was excluded by the client, try the full chain again.
+  if (order.length === 0 && excluded.size > 0) {
+    return resolveAcrossProviders(ctx, [], options);
+  }
+
+  const checked: string[] = [];
   const failures: string[] = [];
   for (const id of order) {
     const provider = PROVIDERS[id];
+    checked.push(provider.label);
     try {
-      const result = await provider.resolve(ctx);
-      return result;
+      return await resolveProviderCached(ctx, id, options?.refresh);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push(`${provider.label}: ${message}`);
     }
   }
 
-  // If every provider was excluded by the client, try the full chain again.
-  if (order.length === 0 && excluded.size > 0) {
-    return resolveAcrossProviders(ctx, []);
+  const technicalDetails = failures.join(" | ");
+  if (technicalDetails) {
+    console.warn(
+      `[stream] unavailable ${cacheKey(
+        ctx.mediaType,
+        ctx.tmdbId,
+        ctx.season,
+        ctx.episode
+      )}: ${technicalDetails}`
+    );
+  }
+  throw new StreamUnavailableError(checked, technicalDetails || undefined);
+}
+
+async function resolveForSource(
+  ctx: ProviderContext,
+  source: string,
+  refresh = false
+): Promise<ProviderResult> {
+  const id = source.trim().toLowerCase() as StreamProviderId;
+  if (!Object.prototype.hasOwnProperty.call(PROVIDERS, id)) {
+    throw new Error("Unknown source");
+  }
+  const provider = PROVIDERS[id];
+  const detailPrefix = `${provider.label}: `;
+
+  if (ctx.mediaType === "tv" && !provider.supportsTv) {
+    const detail = `${detailPrefix}not available for TV`;
+    console.warn(`[stream] source ${id} unavailable: ${detail}`);
+    throw new StreamUnavailableError([provider.label], detail);
   }
 
-  throw new Error(
-    `No playable stream found${failures.length ? `. ${failures.join(" | ")}` : ""}`
-  );
+  try {
+    return await resolveProviderCached(ctx, id, refresh);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const detail = `${detailPrefix}${message}`;
+    console.warn(`[stream] source ${id} unavailable: ${detail}`);
+    throw new StreamUnavailableError([provider.label], detail);
+  }
 }
 
 function cacheKey(
@@ -2200,10 +2521,18 @@ async function resolveWithCache(
   tmdbId: string,
   season?: string,
   episode?: string,
-  options?: { refresh?: boolean; exclude?: string[]; audio?: string }
+  options?: {
+    refresh?: boolean;
+    exclude?: string[];
+    audio?: string;
+    source?: string;
+  }
 ): Promise<ResolvedStream> {
   const baseKey = cacheKey(mediaType, tmdbId, season, episode);
-  const key = options?.audio ? `${baseKey}|audio:${options.audio}` : baseKey;
+  const sourceId = options?.source?.trim().toLowerCase() || "";
+  const key = `${baseKey}${
+    options?.audio ? `|audio:${options.audio}` : ""
+  }${sourceId ? `|source:${sourceId}` : ""}`;
   const now = Date.now();
   const exclude = options?.exclude ?? [];
 
@@ -2236,7 +2565,13 @@ async function resolveWithCache(
       if (!audioRequest) throw new Error("Unsupported audio option");
       return resolveForAudioRequest(ctx, audioRequest);
     }
-    return resolveAcrossProviders(ctx, exclude);
+    if (
+      sourceId &&
+      Object.prototype.hasOwnProperty.call(PROVIDERS, sourceId)
+    ) {
+      return resolveForSource(ctx, sourceId, options?.refresh);
+    }
+    return resolveAcrossProviders(ctx, exclude, { refresh: options?.refresh });
   })();
 
   const promise = Promise.all([streamPromise, externalSubtitlesPromise])
@@ -2245,6 +2580,10 @@ async function resolveWithCache(
         ? (stream.expiresAt as number) - 60_000
         : now + STREAM_CACHE_TTL_MS;
       const expiresAt = Math.min(now + STREAM_CACHE_TTL_MS, tokenExpiry);
+      const maxHeight =
+        stream.maxHeight ||
+        maxHeightFromPlaylist(stream.masterPlaylist) ||
+        undefined;
       const resolved: ResolvedStream = {
         provider: stream.provider,
         providerId: stream.provider.toLowerCase(),
@@ -2255,6 +2594,7 @@ async function resolveWithCache(
         audioTracks: stream.audioTracks,
         activeAudioId: stream.activeAudioId,
         preferredAudioLanguage: stream.preferredAudioLanguage,
+        maxHeight,
         expiresAt,
       };
       streamCache.set(key, { value: resolved, expiresAt });
@@ -2268,9 +2608,190 @@ async function resolveWithCache(
   return promise;
 }
 
+/* -------------------------------------------------------------------------- */
+/* Source discovery — what every provider can offer for this title            */
+/* -------------------------------------------------------------------------- */
+
+export interface SourceOption {
+  id: StreamProviderId;
+  label: string;
+  available: boolean;
+  maxHeight?: number;
+  streamType?: string;
+}
+
+export interface SourceDiscoveryResult {
+  options: SourceOption[];
+  complete: boolean;
+}
+
+function proxiedTargetUrl(value: string): string | null {
+  const queryIndex = value.indexOf("?");
+  if (queryIndex === -1) return null;
+  try {
+    const params = new URLSearchParams(value.slice(queryIndex + 1));
+    const target = params.get("url");
+    return target && /^https?:\/\//i.test(target) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+function proxyProviderFromUrl(value: string): ProxyProvider | null {
+  const match = value.match(/[?&]p=([a-z]+)/);
+  if (!match) return null;
+  return PROXY_PROVIDERS.includes(match[1] as ProxyProvider)
+    ? (match[1] as ProxyProvider)
+    : null;
+}
+
+async function inspectProviderMaxHeight(
+  result: ProviderResult,
+  deadline: number
+): Promise<number> {
+  const fromMaster = maxHeightFromPlaylist(result.masterPlaylist);
+  const hasProxy = result.streamUrl.includes("/api/stream/proxy?");
+  const target = proxiedTargetUrl(result.streamUrl) || result.streamUrl;
+  const max = Math.max(
+    result.maxHeight || 0,
+    fromMaster,
+    heightHintFromUrl(target)
+  );
+  if (max > 0) return max;
+  if (result.streamType !== "hls" || !/^https?:\/\//i.test(target)) return 0;
+
+  // Best-effort: fetch a small playlist to read its RESOLUTION attributes.
+  const remaining = Math.min(3000, deadline - Date.now());
+  if (remaining <= 500) return 0;
+  try {
+    const proxyProvider = hasProxy
+      ? proxyProviderFromUrl(result.streamUrl)
+      : null;
+    const headers = proxyProvider ? PROXY_HEADERS[proxyProvider] : {};
+    const playlist = await fetchText(target, headers, remaining);
+    return maxHeightFromPlaylist(playlist);
+  } catch {
+    return 0;
+  }
+}
+
+export async function discoverSourceOptions(
+  mediaType: "movie" | "tv",
+  tmdbId: string,
+  season?: string,
+  episode?: string,
+  options?: { refresh?: boolean }
+): Promise<SourceDiscoveryResult> {
+  const key = `${cacheKey(mediaType, tmdbId, season, episode)}|sources`;
+  if (options?.refresh) {
+    sourceDiscoveryCache.delete(key);
+    sourceDiscoveryInFlight.delete(key);
+  }
+
+  const now = Date.now();
+  const cached = sourceDiscoveryCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.value;
+
+  const pending = sourceDiscoveryInFlight.get(key);
+  if (pending) return pending;
+
+  const ctx: ProviderContext = { mediaType, tmdbId, season, episode };
+  const ids = providerOrderFor(mediaType).filter(
+    (id) => mediaType === "movie" || PROVIDERS[id].supportsTv
+  );
+  const deadline = Date.now() + SOURCE_DISCOVERY_BUDGET_MS;
+
+  const promise = (async () => {
+    const probes = await Promise.all(
+      ids.map(async (id) => {
+        const provider = PROVIDERS[id];
+        const outcome = await settleBefore(
+          resolveProviderCached(ctx, id, options?.refresh).then(
+            (result) => ({
+              ok: true as const,
+              result,
+              timedOut: false,
+            }),
+            () => ({
+              ok: false as const,
+              result: null as ProviderResult | null,
+              timedOut: false,
+            })
+          ),
+          deadline,
+          {
+            ok: false as const,
+            result: null as ProviderResult | null,
+            timedOut: true,
+          }
+        );
+
+        if (!outcome.ok || !outcome.result) {
+          return {
+            id,
+            label: provider.label,
+            available: false,
+            maxHeight: undefined as number | undefined,
+            streamType: undefined as string | undefined,
+            timedOut: outcome.timedOut,
+          };
+        }
+
+        const maxHeight = await inspectProviderMaxHeight(
+          outcome.result,
+          deadline
+        );
+        return {
+          id,
+          label: provider.label,
+          available: true,
+          maxHeight: maxHeight || undefined,
+          streamType: outcome.result.streamType,
+          timedOut: false,
+        };
+      })
+    );
+
+    const result: SourceDiscoveryResult = {
+      options: probes.map((probe) => ({
+        id: probe.id,
+        label: probe.label,
+        available: probe.available,
+        maxHeight: probe.maxHeight,
+        streamType: probe.streamType,
+      })),
+      complete: probes.every((probe) => !probe.timedOut),
+    };
+
+    // If every source answered and is playable, the answer is stable for a
+    // while. If something failed or timed out, re-check soon (the finished
+    // provider result is still warmed in the provider cache in the meantime).
+    const allAvailable = result.options.every((option) => option.available);
+    const ttl =
+      allAvailable && result.complete
+        ? SOURCE_DISCOVERY_TTL_MS
+        : SOURCE_DISCOVERY_PARTIAL_TTL_MS;
+    sourceDiscoveryCache.set(key, {
+      value: result,
+      expiresAt: Date.now() + ttl,
+    });
+    return result;
+  })().finally(() => {
+    sourceDiscoveryInFlight.delete(key);
+  });
+
+  sourceDiscoveryInFlight.set(key, promise);
+  return promise;
+}
+
 export function resolveMovieStream(
   tmdbId: string,
-  options?: { refresh?: boolean; exclude?: string[]; audio?: string }
+  options?: {
+    refresh?: boolean;
+    exclude?: string[];
+    audio?: string;
+    source?: string;
+  }
 ): Promise<ResolvedStream> {
   return resolveWithCache("movie", tmdbId, undefined, undefined, options);
 }
@@ -2279,7 +2800,12 @@ export function resolveTvStream(
   tmdbId: string,
   season: string,
   episode: string,
-  options?: { refresh?: boolean; exclude?: string[]; audio?: string }
+  options?: {
+    refresh?: boolean;
+    exclude?: string[];
+    audio?: string;
+    source?: string;
+  }
 ): Promise<ResolvedStream> {
   return resolveWithCache("tv", tmdbId, season, episode, options);
 }
