@@ -26,6 +26,16 @@ export interface AudioTrack {
   isDefault: boolean;
 }
 
+export interface AudioOption {
+  id: string;
+  label: string;
+  language: string;
+  provider: string;
+  providerId: string;
+  kind: "hls" | "stream";
+  isDefault?: boolean;
+}
+
 export interface SubtitleTrack {
   label: string;
   language: string;
@@ -42,6 +52,8 @@ export interface ResolvedStream {
   masterPlaylist?: string;
   subtitles: SubtitleTrack[];
   audioTracks: AudioTrack[];
+  activeAudioId?: string;
+  preferredAudioLanguage?: string;
   expiresAt: number;
 }
 
@@ -52,6 +64,8 @@ interface ProviderResult {
   masterPlaylist?: string;
   subtitles: SubtitleTrack[];
   audioTracks: AudioTrack[];
+  activeAudioId?: string;
+  preferredAudioLanguage?: string;
   expiresAt?: number;
 }
 
@@ -76,6 +90,15 @@ type ResolverGlobal = typeof globalThis & {
   __kinemaStreamCache?: Map<string, CacheEntry>;
   __kinemaStreamInFlight?: Map<string, InFlightEntry>;
   __kinemaTmdbMetaCache?: Map<string, { value: TmdbMeta; expiresAt: number }>;
+  __kinemaExternalSubtitleCache?: Map<
+    string,
+    { value: SubtitleTrack[]; expiresAt: number }
+  >;
+  __kinemaAudioDiscoveryCache?: Map<
+    string,
+    { value: AudioOption[]; expiresAt: number }
+  >;
+  __kinemaAudioDiscoveryInFlight?: Map<string, Promise<AudioOption[]>>;
 };
 
 const resolverGlobal = globalThis as ResolverGlobal;
@@ -91,6 +114,212 @@ const tmdbMetaCache =
     string,
     { value: TmdbMeta; expiresAt: number }
   >());
+const externalSubtitleCache =
+  resolverGlobal.__kinemaExternalSubtitleCache ??
+  (resolverGlobal.__kinemaExternalSubtitleCache = new Map<
+    string,
+    { value: SubtitleTrack[]; expiresAt: number }
+  >());
+const audioDiscoveryCache =
+  resolverGlobal.__kinemaAudioDiscoveryCache ??
+  (resolverGlobal.__kinemaAudioDiscoveryCache = new Map<
+    string,
+    { value: AudioOption[]; expiresAt: number }
+  >());
+const audioDiscoveryInFlight =
+  resolverGlobal.__kinemaAudioDiscoveryInFlight ??
+  (resolverGlobal.__kinemaAudioDiscoveryInFlight = new Map<
+    string,
+    Promise<AudioOption[]>
+  >());
+
+const EXTERNAL_SUBTITLE_TTL_MS = 30 * 60 * 1000;
+const AUDIO_DISCOVERY_TTL_MS = 10 * 60 * 1000;
+
+/* -------------------------------------------------------------------------- */
+/* Language normalization                                                      */
+/* -------------------------------------------------------------------------- */
+
+const LANGUAGE_DEFS: Array<[string, string, string[]]> = [
+  ["en", "English", ["eng"]],
+  ["es", "Spanish", ["spa", "castellano", "espanol", "español"]],
+  ["pt", "Portuguese", ["por", "portugues", "português"]],
+  ["pt-br", "Portuguese (Brazil)", ["pob", "pb", "pt-br"]],
+  ["fr", "French", ["fre", "fra", "francais", "français"]],
+  ["de", "German", ["ger", "deu", "deutsch"]],
+  ["it", "Italian", ["ita", "italiano"]],
+  ["nl", "Dutch", ["dut", "nld", "nederlands"]],
+  ["ru", "Russian", ["rus", "russkiy"]],
+  ["uk", "Ukrainian", ["ukr", "ukrainian"]],
+  ["pl", "Polish", ["pol", "polski"]],
+  ["cs", "Czech", ["cze", "ces", "cestina", "čeština"]],
+  ["sk", "Slovak", ["slo", "slk", "slovencina"]],
+  ["hu", "Hungarian", ["hun", "magyar"]],
+  ["ro", "Romanian", ["rum", "ron", "romana"]],
+  ["bg", "Bulgarian", ["bul", "bulgarian"]],
+  ["el", "Greek", ["gre", "ell", "greek"]],
+  ["tr", "Turkish", ["tur", "turkce", "türkçe"]],
+  ["ar", "Arabic", ["ara", "arabic"]],
+  ["he", "Hebrew", ["heb", "hebrew"]],
+  ["fa", "Persian", ["per", "fas", "farsi", "persian"]],
+  ["hi", "Hindi", ["hin", "hindi"]],
+  ["bn", "Bengali", ["ben", "bengali"]],
+  ["ta", "Tamil", ["tam", "tamil"]],
+  ["te", "Telugu", ["tel", "telugu"]],
+  ["ml", "Malayalam", ["mal", "malayalam"]],
+  ["kn", "Kannada", ["kan", "kannada"]],
+  ["mr", "Marathi", ["mar", "marathi"]],
+  ["gu", "Gujarati", ["guj", "gujarati"]],
+  ["pa", "Punjabi", ["pan", "punjabi"]],
+  ["ur", "Urdu", ["urd", "urdu"]],
+  ["ne", "Nepali", ["nep", "nepali"]],
+  ["si", "Sinhala", ["sin", "sinhala"]],
+  ["id", "Indonesian", ["ind", "indonesian", "bahasa indonesia"]],
+  ["ms", "Malay", ["may", "msa", "malay", "bahasa melayu"]],
+  ["vi", "Vietnamese", ["vie", "vietnamese"]],
+  ["th", "Thai", ["tha", "thai"]],
+  ["fil", "Filipino", ["tl", "tagalog", "filipino"]],
+  ["ja", "Japanese", ["jpn", "japanese"]],
+  ["ko", "Korean", ["kor", "korean"]],
+  ["zh", "Chinese", ["chi", "zho", "zhc", "zhe", "chinese", "mandarin"]],
+  ["zh-hant", "Chinese (Traditional)", ["zht", "zh-tw", "zh-hk"]],
+  ["zh-hans", "Chinese (Simplified)", ["zh-cn", "zh-sg"]],
+  ["sv", "Swedish", ["swe", "swedish"]],
+  ["da", "Danish", ["dan", "danish"]],
+  ["no", "Norwegian", ["nor", "norwegian", "norsk"]],
+  ["fi", "Finnish", ["fin", "finnish", "suomi"]],
+  ["is", "Icelandic", ["ice", "isl", "icelandic"]],
+  ["et", "Estonian", ["est", "estonian"]],
+  ["lv", "Latvian", ["lav", "latvian"]],
+  ["lt", "Lithuanian", ["lit", "lithuanian"]],
+  ["sl", "Slovenian", ["slv", "slovenian"]],
+  ["hr", "Croatian", ["hrv", "scr", "croatian"]],
+  ["sr", "Serbian", ["srp", "scc", "serbian"]],
+  ["bs", "Bosnian", ["bos", "bosnian"]],
+  ["mk", "Macedonian", ["mac", "mkd", "macedonian"]],
+  ["sq", "Albanian", ["alb", "sqi", "albanian"]],
+  ["hy", "Armenian", ["arm", "hye", "armenian"]],
+  ["ka", "Georgian", ["geo", "kat", "georgian"]],
+  ["az", "Azerbaijani", ["aze", "azerbaijani"]],
+  ["kk", "Kazakh", ["kaz", "kazakh"]],
+  ["ky", "Kyrgyz", ["kir", "kyrgyz"]],
+  ["uz", "Uzbek", ["uzb", "uzbek"]],
+  ["be", "Belarusian", ["bel", "belarusian"]],
+  ["ca", "Catalan", ["cat", "catalan", "valencian"]],
+  ["eu", "Basque", ["baq", "eus", "basque"]],
+  ["gl", "Galician", ["glg", "galician"]],
+  ["af", "Afrikaans", ["afr", "afrikaans"]],
+  ["sw", "Swahili", ["swa", "swahili", "kiswahili"]],
+  ["am", "Amharic", ["amh", "amharic"]],
+  ["my", "Burmese", ["bur", "mya", "burmese"]],
+  ["km", "Khmer", ["khm", "khmer"]],
+  ["lo", "Lao", ["lao", "lao"]],
+  ["mn", "Mongolian", ["mon", "mongolian"]],
+  ["la", "Latin", ["lat", "latin"]],
+  ["ga", "Irish", ["gle", "irish"]],
+  ["cy", "Welsh", ["wel", "cym", "welsh"]],
+  ["mt", "Maltese", ["mlt", "maltese"]],
+  ["lb", "Luxembourgish", ["ltz", "luxembourgish"]],
+  ["bs", "Bosnian", ["bosnian"]],
+  ["und", "Original", ["auto", "original", "unknown", "ost"]],
+];
+
+const languageLookup = new Map<string, { code: string; name: string }>();
+for (const [code, name, aliases] of LANGUAGE_DEFS) {
+  const entry = { code, name };
+  languageLookup.set(code, entry);
+  languageLookup.set(name.toLowerCase(), entry);
+  for (const alias of aliases) languageLookup.set(alias.toLowerCase(), entry);
+}
+
+export function normalizeLanguage(raw: string): { code: string; name: string } {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, "-");
+  if (!cleaned) return { code: "", name: "" };
+
+  const direct = languageLookup.get(cleaned);
+  if (direct) return direct;
+
+  const base = cleaned.split("-")[0];
+  const baseMatch = languageLookup.get(base);
+  if (baseMatch) {
+    if (cleaned.length > base.length && /^[a-z]{2}-[a-z0-9]+$/.test(cleaned)) {
+      return {
+        code: cleaned,
+        name: `${baseMatch.name} (${cleaned
+          .slice(base.length + 1)
+          .toUpperCase()})`,
+      };
+    }
+    return baseMatch;
+  }
+
+  try {
+    const display = new Intl.DisplayNames(["en"], { type: "language" }).of(
+      cleaned
+    );
+    if (display && display.toLowerCase() !== cleaned) {
+      return { code: cleaned, name: display };
+    }
+  } catch {
+    // Unknown language code — fall through to the raw code.
+  }
+
+  return { code: cleaned, name: cleaned.toUpperCase() };
+}
+
+function slugify(value: string) {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "audio"
+  );
+}
+
+function hlsOptionId(providerId: string, track: AudioTrack) {
+  const norm = normalizeLanguage(track.language || track.label);
+  return `${providerId}:hls:${norm.code || slugify(track.label)}`;
+}
+
+function hlsOptionsFromTracks(
+  providerId: string,
+  provider: string,
+  tracks: AudioTrack[]
+): AudioOption[] {
+  const seen = new Set<string>();
+  const options: AudioOption[] = [];
+  for (const track of tracks) {
+    const id = hlsOptionId(providerId, track);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const norm = normalizeLanguage(track.language || track.label);
+    options.push({
+      id,
+      label: track.label || norm.name || norm.code.toUpperCase(),
+      language: norm.code,
+      provider,
+      providerId,
+      kind: "hls",
+      isDefault: track.isDefault,
+    });
+  }
+  return options;
+}
+
+function pickPreferredHlsAudio(tracks: AudioTrack[]): AudioTrack | undefined {
+  return (
+    tracks.find(
+      (track) =>
+        /^(en|eng)$/i.test(track.language || "") ||
+        /^english\b/i.test(track.label || "")
+    ) ??
+    tracks.find((track) => track.isDefault) ??
+    tracks[0]
+  );
+}
 
 function timeoutSignal(timeoutMs: number) {
   const controller = new AbortController();
@@ -224,7 +453,7 @@ function rewriteMasterPlaylist(playlist: string, playlistUrl: string) {
 /* TMDB metadata (title lookup for providers that search by name)              */
 /* -------------------------------------------------------------------------- */
 
-async function getTmdbMeta(
+export async function getTmdbMeta(
   mediaType: "movie" | "tv",
   tmdbId: string
 ): Promise<TmdbMeta | null> {
@@ -399,13 +628,22 @@ async function resolveVixSrc(
         throw new Error("Playlist does not contain any playable variants");
       }
 
+      const audioTracks = parseAudioTracks(playlist);
+      const preferredAudio = pickPreferredHlsAudio(audioTracks);
+
       return {
         provider: "VixSrc",
         streamUrl: playlistUrl,
         streamType: "hls",
         masterPlaylist: rewriteMasterPlaylist(playlist, playlistUrl),
         subtitles: parseSubtitleTracks(playlist),
-        audioTracks: parseAudioTracks(playlist),
+        audioTracks,
+        activeAudioId: preferredAudio
+          ? hlsOptionId("vixsrc", preferredAudio)
+          : undefined,
+        preferredAudioLanguage: preferredAudio
+          ? normalizeLanguage(preferredAudio.language || preferredAudio.label).code
+          : undefined,
         expiresAt,
       };
     } catch (error) {
@@ -634,12 +872,21 @@ async function castleDecryptedRequest(
   return JSON.parse(decrypted);
 }
 
-async function resolveCastle(
+interface CastleContext {
+  securityKey: string;
+  currentMovieId: string;
+  episodeId: string;
+  tracks: any[];
+  videoParams: URLSearchParams;
+  subtitles: SubtitleTrack[];
+}
+
+async function loadCastleContext(
   mediaType: "movie" | "tv",
   tmdbId: string,
   season?: string,
   episode?: string
-): Promise<ProviderResult> {
+): Promise<CastleContext> {
   const meta = await getTmdbMeta(mediaType, tmdbId);
   if (!meta) throw new Error("Could not load title metadata");
 
@@ -768,99 +1015,175 @@ async function resolveCastle(
     lang: CASTLE_LANG,
   });
 
-  const extractVideoUrl = (videoResponse: any): string | null => {
-    const data = castleDataBlock(videoResponse);
-    if (!data) return null;
-    if (Array.isArray(data.videos)) {
-      const withUrl = data.videos.filter(
-        (video: any) => typeof video?.url === "string" && video.url
-      );
-      // Prefer the highest resolution entry that actually carries a URL.
-      withUrl.sort((a: any, b: any) => {
-        const ra = Number(String(a?.resolutionDescription || "").match(/\d+/)?.[0] || 0);
-        const rb = Number(String(b?.resolutionDescription || "").match(/\d+/)?.[0] || 0);
-        return rb - ra;
-      });
-      if (withUrl.length > 0) return withUrl[0].url;
-    }
-    if (typeof data.videoUrl === "string" && data.videoUrl) {
-      return data.videoUrl;
-    }
-    return null;
+  return {
+    securityKey,
+    currentMovieId,
+    episodeId,
+    tracks,
+    videoParams,
+    subtitles,
   };
+}
+
+function castleExtractVideoUrl(videoResponse: any): string | null {
+  const data = castleDataBlock(videoResponse);
+  if (!data) return null;
+  if (Array.isArray(data.videos)) {
+    const withUrl = data.videos.filter(
+      (video: any) => typeof video?.url === "string" && video.url
+    );
+    // Prefer the highest resolution entry that actually carries a URL.
+    withUrl.sort((a: any, b: any) => {
+      const ra = Number(
+        String(a?.resolutionDescription || "").match(/\d+/)?.[0] || 0
+      );
+      const rb = Number(
+        String(b?.resolutionDescription || "").match(/\d+/)?.[0] || 0
+      );
+      return rb - ra;
+    });
+    if (withUrl.length > 0) return withUrl[0].url;
+  }
+  if (typeof data.videoUrl === "string" && data.videoUrl) {
+    return data.videoUrl;
+  }
+  return null;
+}
+
+async function castleRequestVideo(
+  context: CastleContext,
+  languageId?: string
+): Promise<string | null> {
+  const body: Record<string, unknown> = {
+    mode: "1",
+    appMarket: "GuanWang",
+    clientType: CASTLE_CLIENT,
+    woolUser: "false",
+    apkSignKey: "ED0955EB04E67A1D9F3305B95454FED485261475",
+    androidVersion: "13",
+    movieId: context.currentMovieId,
+    episodeId: context.episodeId,
+    isNewUser: "true",
+    resolution: "2",
+    packageName: CASTLE_PACKAGE,
+  };
+  if (languageId) body.languageId = languageId;
+
+  const videoData = await castleDecryptedRequest(
+    `${CASTLE_BASE}/film-api/v2.0.1/movie/getVideo2?${context.videoParams.toString()}`,
+    context.securityKey,
+    { method: "POST", body }
+  );
+  return castleExtractVideoUrl(videoData);
+}
+
+async function resolveCastle(
+  mediaType: "movie" | "tv",
+  tmdbId: string,
+  season?: string,
+  episode?: string,
+  preferredLanguageId?: string
+): Promise<ProviderResult> {
+  const context = await loadCastleContext(mediaType, tmdbId, season, episode);
+  const { tracks, subtitles } = context;
 
   let streamUrl: string | null = null;
-  const triedLanguages = new Set<string>();
-  for (const track of tracks) {
-    if (!track?.existIndividualVideo || !track?.languageId) continue;
-    const languageId = String(track.languageId);
-    if (triedLanguages.has(languageId)) continue;
-    triedLanguages.add(languageId);
-    try {
-      const videoData = await castleDecryptedRequest(
-        `${CASTLE_BASE}/film-api/v2.0.1/movie/getVideo2?${videoParams.toString()}`,
-        securityKey,
-        {
-          method: "POST",
-          body: {
-            mode: "1",
-            appMarket: "GuanWang",
-            clientType: CASTLE_CLIENT,
-            woolUser: "false",
-            apkSignKey: "ED0955EB04E67A1D9F3305B95454FED485261475",
-            androidVersion: "13",
-            movieId: currentMovieId,
-            episodeId,
-            languageId,
-            isNewUser: "true",
-            resolution: "2",
-            packageName: CASTLE_PACKAGE,
-          },
-        }
-      );
-      const candidate = extractVideoUrl(videoData);
-      if (candidate) {
-        streamUrl = candidate;
-        break;
-      }
-    } catch {
-      // Try the next language track.
-    }
-  }
+  let usedLanguageId: string | undefined;
+  let usedTrack: any = null;
 
-  if (!streamUrl) {
-    const videoData = await castleDecryptedRequest(
-      `${CASTLE_BASE}/film-api/v2.0.1/movie/getVideo2?${videoParams.toString()}`,
-      securityKey,
-      {
-        method: "POST",
-        body: {
-          mode: "1",
-          appMarket: "GuanWang",
-          clientType: CASTLE_CLIENT,
-          woolUser: "false",
-          apkSignKey: "ED0955EB04E67A1D9F3305B95454FED485261475",
-          androidVersion: "13",
-          movieId: currentMovieId,
-          episodeId,
-          isNewUser: "true",
-          resolution: "2",
-          packageName: CASTLE_PACKAGE,
-        },
-      }
+  if (preferredLanguageId) {
+    const track = tracks.find(
+      (entry) =>
+        String(entry?.languageId) === String(preferredLanguageId) &&
+        entry?.existIndividualVideo
     );
-    streamUrl = extractVideoUrl(videoData);
+    if (!track) {
+      throw new Error("That Castle audio track is not available");
+    }
+    streamUrl = await castleRequestVideo(context, String(preferredLanguageId));
+    if (!streamUrl) {
+      throw new Error("Castle could not load that audio track");
+    }
+    usedLanguageId = String(preferredLanguageId);
+    usedTrack = track;
+  } else {
+    const triedLanguages = new Set<string>();
+    for (const track of tracks) {
+      if (!track?.existIndividualVideo || !track?.languageId) continue;
+      const languageId = String(track.languageId);
+      if (triedLanguages.has(languageId)) continue;
+      triedLanguages.add(languageId);
+      try {
+        const candidate = await castleRequestVideo(context, languageId);
+        if (candidate) {
+          streamUrl = candidate;
+          usedLanguageId = languageId;
+          usedTrack = track;
+          break;
+        }
+      } catch {
+        // Try the next language track.
+      }
+    }
+
+    if (!streamUrl) {
+      streamUrl = await castleRequestVideo(context);
+    }
   }
 
   if (!streamUrl) throw new Error("Castle returned no playable stream");
 
+  const norm = normalizeLanguage(
+    usedTrack?.languageCode || usedTrack?.languageName || ""
+  );
+  const audioTracks: AudioTrack[] = usedTrack
+    ? [
+        {
+          label: String(usedTrack.languageName || norm.name || "Original"),
+          language: norm.code,
+          isDefault: true,
+        },
+      ]
+    : [];
+
   return {
     provider: "Castle",
-    streamUrl,
+    // Segments require an api.hlowb.com Referer, so play through the proxy.
+    streamUrl: signProxyUrl("castle", streamUrl),
     streamType: "hls",
     subtitles,
-    audioTracks: [],
+    audioTracks,
+    activeAudioId: usedLanguageId ? `castle:${usedLanguageId}` : undefined,
   };
+}
+
+async function discoverCastleAudio(
+  mediaType: "movie" | "tv",
+  tmdbId: string,
+  season?: string,
+  episode?: string
+): Promise<AudioOption[]> {
+  const context = await loadCastleContext(mediaType, tmdbId, season, episode);
+  const seen = new Set<string>();
+  const options: AudioOption[] = [];
+  for (const track of context.tracks) {
+    if (!track?.existIndividualVideo || !track?.languageId) continue;
+    const languageId = String(track.languageId);
+    if (seen.has(languageId)) continue;
+    seen.add(languageId);
+    const norm = normalizeLanguage(
+      track.languageCode || track.languageName || ""
+    );
+    options.push({
+      id: `castle:${languageId}`,
+      label: String(track.languageName || norm.name || "Audio"),
+      language: norm.code,
+      provider: "Castle",
+      providerId: "castle",
+      kind: "stream",
+    });
+  }
+  return options;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -927,14 +1250,22 @@ async function resolveWatchOut(
     true
   );
   const isMaster = master.includes("#EXT-X-STREAM-INF");
+  const audioTracks = isMaster ? parseAudioTracks(master) : [];
+  const preferredAudio = pickPreferredHlsAudio(audioTracks);
 
   return {
     provider: "WatchOut",
     streamUrl: signProxyUrl("watchout", streamUrl),
     streamType: "hls",
     masterPlaylist: rewritten,
-    subtitles: [],
-    audioTracks: isMaster ? parseAudioTracks(master) : [],
+    subtitles: isMaster ? parseSubtitleTracks(master) : [],
+    audioTracks,
+    activeAudioId: preferredAudio
+      ? hlsOptionId("watchout", preferredAudio)
+      : undefined,
+    preferredAudioLanguage: preferredAudio
+      ? normalizeLanguage(preferredAudio.language || preferredAudio.label).code
+      : undefined,
   };
 }
 
@@ -974,80 +1305,201 @@ function extractMeowStreams(result: any): Array<{ url: string; type?: string }> 
   return out;
 }
 
-async function resolveMeowTV(
+const MEOWTV_BASE = "https://api.meowtv.ru";
+const MEOWTV_SERVERS = ["english", "acme", "dcloud", "tik"];
+const MEOWTV_HEADERS: Record<string, string> = {
+  "User-Agent": BROWSER_USER_AGENT,
+  Origin: "https://meowtv.ru",
+  Referer: "https://meowtv.ru/",
+  Accept: "application/json, text/plain, */*",
+};
+
+interface MeowStreamInfo {
+  url: string;
+  isHls: boolean;
+  language: string;
+  referer: string;
+}
+
+async function fetchMeowServerStream(
   mediaType: "movie" | "tv",
   tmdbId: string,
-  season?: string,
-  episode?: string
-): Promise<ProviderResult> {
-  const base = "https://api.meowtv.ru";
-  const headers: Record<string, string> = {
-    "User-Agent": BROWSER_USER_AGENT,
-    Origin: "https://meowtv.ru",
-    Referer: "https://meowtv.ru/",
-    Accept: "application/json, text/plain, */*",
-  };
-
+  season: string | undefined,
+  episode: string | undefined,
+  server: string
+): Promise<MeowStreamInfo> {
   const ticketResponse = await fetchJson<any>(
-    `${base}/streams/ticket`,
-    headers,
-    7000,
+    `${MEOWTV_BASE}/streams/ticket`,
+    MEOWTV_HEADERS,
+    10000,
     { method: "POST" }
   );
   const ticket = ticketResponse?.ticket;
   if (!ticket) throw new Error("MeowTV ticket unavailable");
 
-  const servers = ["acme", "english", "dcloud", "tik", "ipcloud"];
+  const url =
+    mediaType === "tv"
+      ? `${MEOWTV_BASE}/streams/tv/${tmdbId}/${season || 1}/${episode || 1}?s=${server}`
+      : `${MEOWTV_BASE}/streams/movie/${tmdbId}?s=${server}`;
+  const encryptedText = await fetchText(
+    url,
+    { ...MEOWTV_HEADERS, "X-Stream-Ticket": String(ticket) },
+    12000
+  );
+  let encrypted: any;
+  try {
+    encrypted = JSON.parse(encryptedText);
+  } catch {
+    throw new Error("MeowTV returned an invalid response");
+  }
+  if (
+    !encrypted ||
+    (typeof encrypted === "object" &&
+      !encrypted.d &&
+      !encrypted.url &&
+      !encrypted.sources &&
+      !encrypted.stream)
+  ) {
+    throw new Error("MeowTV returned no stream");
+  }
+
+  const decrypted = await fetchJson<any>(
+    "https://enc-dec.app/api/dec-meowtv",
+    { "Content-Type": "application/json", "User-Agent": BROWSER_USER_AGENT },
+    25000,
+    { method: "POST", body: JSON.stringify({ data: encrypted }) }
+  );
+  if (decrypted?.status !== 200) throw new Error("MeowTV decryption failed");
+
+  const candidates = extractMeowStreams(decrypted.result);
+  if (candidates.length === 0) throw new Error("MeowTV returned no stream");
+
+  const pick = candidates[0];
+  const headers =
+    decrypted.result && typeof decrypted.result === "object"
+      ? decrypted.result.headers
+      : null;
+  const referer =
+    headers && typeof headers === "object"
+      ? String(headers.Referer || headers.referer || "")
+      : "";
+  const language =
+    decrypted.result && typeof decrypted.result === "object"
+      ? String(decrypted.result.language || "")
+      : "";
+
+  return {
+    url: pick.url,
+    isHls: /\.m3u8(\?|$)/i.test(pick.url) || pick.type === "hls",
+    language,
+    referer,
+  };
+}
+
+async function resolveMeowTV(
+  mediaType: "movie" | "tv",
+  tmdbId: string,
+  season?: string,
+  episode?: string,
+  preferredServer?: string
+): Promise<ProviderResult> {
+  const servers = preferredServer ? [preferredServer] : MEOWTV_SERVERS;
+  const attemptsPerServer = preferredServer ? 2 : 1;
+
   for (const server of servers) {
-    try {
-      const url =
-        mediaType === "tv"
-          ? `${base}/streams/tv/${tmdbId}/${season || 1}/${episode || 1}?s=${server}`
-          : `${base}/streams/movie/${tmdbId}?s=${server}`;
-      const encrypted = await fetchJson<any>(
-        url,
-        { ...headers, "X-Stream-Ticket": String(ticket) },
-        7000
-      );
-      if (
-        !encrypted ||
-        (typeof encrypted === "object" &&
-          !encrypted.d &&
-          !encrypted.url &&
-          !encrypted.sources &&
-          !encrypted.stream)
-      ) {
-        continue;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < attemptsPerServer; attempt += 1) {
+      try {
+        const info = await fetchMeowServerStream(
+          mediaType,
+          tmdbId,
+          season,
+          episode,
+          server
+        );
+        const isAuto = /^auto$/i.test(info.language);
+        const norm = normalizeLanguage(info.language);
+        const label = isAuto
+          ? "Original (Auto)"
+          : info.language || norm.name || "Original";
+
+        return {
+          provider: "MeowTV",
+          streamUrl: signProxyUrl("meowtv", info.url, info.referer),
+          streamType: info.isHls ? "hls" : "mp4",
+          subtitles: [],
+          audioTracks: [
+            {
+              label,
+              language: isAuto ? "und" : norm.code,
+              isDefault: true,
+            },
+          ],
+          activeAudioId: `meowtv:${server}`,
+        };
+      } catch (error) {
+        lastError = error;
       }
-
-      const decrypted = await fetchJson<any>(
-        "https://enc-dec.app/api/dec-meowtv",
-        { "Content-Type": "application/json", "User-Agent": BROWSER_USER_AGENT },
-        8000,
-        { method: "POST", body: JSON.stringify({ data: encrypted }) }
-      );
-      if (decrypted?.status !== 200) continue;
-
-      const candidates = extractMeowStreams(decrypted.result);
-      if (candidates.length === 0) continue;
-
-      const pick = candidates[0];
-      const isHls =
-        /\.m3u8(\?|$)/i.test(pick.url) || pick.type === "hls";
-
-      return {
-        provider: "MeowTV",
-        streamUrl: pick.url,
-        streamType: isHls ? "hls" : "mp4",
-        subtitles: [],
-        audioTracks: [],
-      };
-    } catch {
-      // Try the next MeowTV server.
     }
+    if (preferredServer) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error("MeowTV audio source unavailable");
+    }
+    // Try the next MeowTV server.
   }
 
   throw new Error("MeowTV has no stream for this title");
+}
+
+async function discoverMeowAudio(
+  mediaType: "movie" | "tv",
+  tmdbId: string,
+  season?: string,
+  episode?: string
+): Promise<AudioDiscoveryResult> {
+  const fetchOption = async (
+    server: string
+  ): Promise<AudioOption | null> => {
+    try {
+      const info = await fetchMeowServerStream(
+        mediaType,
+        tmdbId,
+        season,
+        episode,
+        server
+      );
+      const isAuto = /^auto$/i.test(info.language);
+      const norm = normalizeLanguage(info.language);
+      return {
+        id: `meowtv:${server}`,
+        label: isAuto
+          ? "Original (Auto)"
+          : info.language || norm.name || "Original",
+        language: isAuto ? "und" : norm.code,
+        provider: "MeowTV",
+        providerId: "meowtv",
+        kind: "stream",
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const firstPass = await Promise.all(MEOWTV_SERVERS.map(fetchOption));
+  const options = firstPass.filter(
+    (option): option is AudioOption => Boolean(option)
+  );
+  let failures = 0;
+  // Retry missed servers one at a time with fresh tickets; firing a second
+  // wave in parallel with the first overloads the ticket/decrypt services.
+  for (let index = 0; index < MEOWTV_SERVERS.length; index += 1) {
+    if (firstPass[index]) continue;
+    const retry = await fetchOption(MEOWTV_SERVERS[index]);
+    if (retry) options.push(retry);
+    else failures += 1;
+  }
+  return { options, complete: failures === 0 };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1144,14 +1596,347 @@ function cacheKey(
     : `movie:${tmdbId}`;
 }
 
+/* -------------------------------------------------------------------------- */
+/* External subtitles (OpenSubtitles v3 via Stremio)                           */
+/* -------------------------------------------------------------------------- */
+
+async function getExternalSubtitles(
+  mediaType: "movie" | "tv",
+  tmdbId: string,
+  season?: string,
+  episode?: string
+): Promise<SubtitleTrack[]> {
+  const key = cacheKey(mediaType, tmdbId, season, episode);
+  const now = Date.now();
+  const cached = externalSubtitleCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.value;
+
+  const meta = await getTmdbMeta(mediaType, tmdbId);
+  if (!meta?.imdbId) return [];
+
+  const url =
+    mediaType === "tv"
+      ? `https://opensubtitles-v3.strem.io/subtitles/series/${encodeURIComponent(
+          meta.imdbId
+        )}:${encodeURIComponent(season || "1")}:${encodeURIComponent(
+          episode || "1"
+        )}.json`
+      : `https://opensubtitles-v3.strem.io/subtitles/movie/${encodeURIComponent(
+          meta.imdbId
+        )}.json`;
+
+  try {
+    const data = await fetchJson<any>(
+      url,
+      { Accept: "application/json" },
+      6000
+    );
+    const items: any[] = Array.isArray(data?.subtitles) ? data.subtitles : [];
+    const best = new Map<string, { item: any; score: number }>();
+
+    for (const item of items) {
+      const subUrl = typeof item?.url === "string" ? item.url : "";
+      if (!subUrl.startsWith("http")) continue;
+      const norm = normalizeLanguage(
+        String(item?.lang || item?.language || item?.subLanguageID || "")
+      );
+      if (!norm.code) continue;
+      const grade = Number(item?.g ?? item?.grade ?? 0) || 0;
+      const encoding = String(item?.SubEncoding || "");
+      const score =
+        grade * 10 +
+        (/utf-?8/i.test(encoding) ? 5 : 0) +
+        (item?.m === "i" ? 1 : 0);
+      const existing = best.get(norm.code);
+      if (!existing || score > existing.score) {
+        best.set(norm.code, { item, score });
+      }
+    }
+
+    const tracks: SubtitleTrack[] = Array.from(best.keys())
+      .map((code) => {
+        const entry = best.get(code)!;
+        const norm = normalizeLanguage(code);
+        return {
+          label: norm.name || code.toUpperCase(),
+          language: code,
+          isDefault: false,
+          url: signProxyUrl("subtitle", entry.item.url),
+        };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label));
+
+    externalSubtitleCache.set(key, {
+      value: tracks,
+      expiresAt: now + EXTERNAL_SUBTITLE_TTL_MS,
+    });
+    return tracks;
+  } catch {
+    externalSubtitleCache.set(key, {
+      value: [],
+      expiresAt: now + 60_000,
+    });
+    return [];
+  }
+}
+
+function mergeSubtitles(
+  providerSubtitles: SubtitleTrack[],
+  externalSubtitles: SubtitleTrack[]
+): SubtitleTrack[] {
+  const seen = new Set<string>();
+  const merged: SubtitleTrack[] = [];
+
+  for (const subtitle of providerSubtitles) {
+    const norm = normalizeLanguage(subtitle.language || subtitle.label);
+    if (norm.code) seen.add(norm.code);
+    merged.push(subtitle);
+  }
+  for (const subtitle of externalSubtitles) {
+    const norm = normalizeLanguage(subtitle.language || subtitle.label);
+    if (!norm.code || seen.has(norm.code)) continue;
+    seen.add(norm.code);
+    merged.push(subtitle);
+  }
+  return merged;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Audio option resolution and discovery                                       */
+/* -------------------------------------------------------------------------- */
+
+interface ParsedAudioRequest {
+  providerId: string;
+  kind: "hls" | "stream";
+  language?: string;
+  server?: string;
+  languageId?: string;
+}
+
+function parseAudioRequest(audio?: string): ParsedAudioRequest | null {
+  if (!audio) return null;
+  if (audio.startsWith("meowtv:")) {
+    return {
+      providerId: "meowtv",
+      kind: "stream",
+      server: audio.slice("meowtv:".length),
+    };
+  }
+  if (audio.startsWith("castle:")) {
+    return {
+      providerId: "castle",
+      kind: "stream",
+      languageId: audio.slice("castle:".length),
+    };
+  }
+  const hlsMatch = audio.match(/^(vixsrc|watchout):hls:(.+)$/);
+  if (hlsMatch) {
+    return {
+      providerId: hlsMatch[1],
+      kind: "hls",
+      language: hlsMatch[2],
+    };
+  }
+  return null;
+}
+
+async function resolveForAudioRequest(
+  ctx: ProviderContext,
+  request: ParsedAudioRequest
+): Promise<ProviderResult> {
+  let result: ProviderResult;
+  switch (request.providerId) {
+    case "vixsrc":
+      result = await resolveVixSrc(
+        ctx.mediaType,
+        ctx.tmdbId,
+        ctx.season,
+        ctx.episode
+      );
+      break;
+    case "watchout":
+      result = await resolveWatchOut(
+        ctx.mediaType,
+        ctx.tmdbId,
+        ctx.season,
+        ctx.episode
+      );
+      break;
+    case "castle":
+      result = await resolveCastle(
+        ctx.mediaType,
+        ctx.tmdbId,
+        ctx.season,
+        ctx.episode,
+        request.languageId
+      );
+      break;
+    case "meowtv":
+      result = await resolveMeowTV(
+        ctx.mediaType,
+        ctx.tmdbId,
+        ctx.season,
+        ctx.episode,
+        request.server
+      );
+      break;
+    default:
+      throw new Error("That audio source is not available");
+  }
+
+  if (request.kind === "hls") {
+    return {
+      ...result,
+      preferredAudioLanguage:
+        request.language || result.preferredAudioLanguage,
+      activeAudioId: `${request.providerId}:hls:${request.language || ""}`,
+    };
+  }
+  return result;
+}
+
+export interface AudioDiscoveryResult {
+  options: AudioOption[];
+  complete: boolean;
+}
+
+async function discoverHlsProviderAudio(
+  providerId: "vixsrc" | "watchout",
+  provider: string,
+  ctx: ProviderContext
+): Promise<AudioOption[]> {
+  const result =
+    providerId === "vixsrc"
+      ? await resolveVixSrc(
+          ctx.mediaType,
+          ctx.tmdbId,
+          ctx.season,
+          ctx.episode
+        )
+      : await resolveWatchOut(
+          ctx.mediaType,
+          ctx.tmdbId,
+          ctx.season,
+          ctx.episode
+        );
+  return hlsOptionsFromTracks(providerId, provider, result.audioTracks || []);
+}
+
+export async function discoverAudioOptions(
+  mediaType: "movie" | "tv",
+  tmdbId: string,
+  season?: string,
+  episode?: string,
+  scope?: { only?: string; exclude?: string[]; refresh?: boolean }
+): Promise<AudioOption[]> {
+  const only = scope?.only?.trim().toLowerCase() || "";
+  const excluded = new Set(
+    (scope?.exclude || []).map((value) => value.trim().toLowerCase()).filter(Boolean)
+  );
+  const scopeSuffix = only
+    ? `|only:${only}`
+    : excluded.size > 0
+      ? `|exclude:${Array.from(excluded).sort().join(",")}`
+      : "";
+  const key = `${cacheKey(mediaType, tmdbId, season, episode)}${scopeSuffix}`;
+  if (scope?.refresh) {
+    audioDiscoveryCache.delete(key);
+    audioDiscoveryInFlight.delete(key);
+  }
+  const now = Date.now();
+  const cached = audioDiscoveryCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.value;
+
+  const pending = audioDiscoveryInFlight.get(key);
+  if (pending) return pending;
+
+  const ctx: ProviderContext = { mediaType, tmdbId, season, episode };
+  const include = (id: string) =>
+    (!only || only === id) && !excluded.has(id);
+  const safe = (
+    promise: Promise<AudioOption[]>
+  ): Promise<AudioDiscoveryResult> =>
+    promise.then(
+      (options) => ({ options, complete: true }),
+      () => ({ options: [], complete: false })
+    );
+  const tasks: Promise<AudioDiscoveryResult>[] = [];
+  if (include("vixsrc")) {
+    tasks.push(
+      safe(discoverHlsProviderAudio("vixsrc", "VixSrc", ctx))
+    );
+  }
+  if (include("castle")) {
+    tasks.push(
+      safe(discoverCastleAudio(mediaType, tmdbId, season, episode))
+    );
+  }
+  if (include("watchout")) {
+    tasks.push(
+      safe(discoverHlsProviderAudio("watchout", "WatchOut", ctx))
+    );
+  }
+  if (include("meowtv")) {
+    tasks.push(discoverMeowAudio(mediaType, tmdbId, season, episode));
+  }
+
+  const promise = (async () => {
+    const settled = await Promise.allSettled(tasks);
+
+    const providerRank: Record<string, number> = {
+      vixsrc: 0,
+      castle: 1,
+      watchout: 2,
+      meowtv: 3,
+    };
+    let hadFailure = false;
+    const seen = new Set<string>();
+    const options: AudioOption[] = [];
+    for (const result of settled) {
+      if (result.status !== "fulfilled") {
+        hadFailure = true;
+        continue;
+      }
+      if (!result.value.complete) hadFailure = true;
+      for (const option of result.value.options) {
+        if (seen.has(option.id)) continue;
+        seen.add(option.id);
+        options.push(option);
+      }
+    }
+    options.sort(
+      (a, b) =>
+        a.label.localeCompare(b.label) ||
+        (providerRank[a.providerId] ?? 9) -
+          (providerRank[b.providerId] ?? 9)
+    );
+    // A partial or empty discovery (a provider timed out or failed) must not
+    // stick around for the full TTL, otherwise a single blip hides that
+    // provider's languages for minutes.
+    const shouldCacheBriefly = hadFailure || options.length === 0;
+    audioDiscoveryCache.set(key, {
+      value: options,
+      expiresAt:
+        Date.now() + (shouldCacheBriefly ? 20_000 : AUDIO_DISCOVERY_TTL_MS),
+    });
+    return options;
+  })().finally(() => {
+    audioDiscoveryInFlight.delete(key);
+  });
+
+  audioDiscoveryInFlight.set(key, promise);
+  return promise;
+}
+
 async function resolveWithCache(
   mediaType: "movie" | "tv",
   tmdbId: string,
   season?: string,
   episode?: string,
-  options?: { refresh?: boolean; exclude?: string[] }
+  options?: { refresh?: boolean; exclude?: string[]; audio?: string }
 ): Promise<ResolvedStream> {
-  const key = cacheKey(mediaType, tmdbId, season, episode);
+  const baseKey = cacheKey(mediaType, tmdbId, season, episode);
+  const key = options?.audio ? `${baseKey}|audio:${options.audio}` : baseKey;
   const now = Date.now();
   const exclude = options?.exclude ?? [];
 
@@ -1170,11 +1955,25 @@ async function resolveWithCache(
     return pending.promise;
   }
 
-  const promise = resolveAcrossProviders(
-    { mediaType, tmdbId, season, episode },
-    exclude
-  )
-    .then((stream) => {
+  const ctx: ProviderContext = { mediaType, tmdbId, season, episode };
+  const externalSubtitlesPromise = getExternalSubtitles(
+    mediaType,
+    tmdbId,
+    season,
+    episode
+  ).catch(() => [] as SubtitleTrack[]);
+
+  const streamPromise = (async () => {
+    if (options?.audio) {
+      const audioRequest = parseAudioRequest(options.audio);
+      if (!audioRequest) throw new Error("Unsupported audio option");
+      return resolveForAudioRequest(ctx, audioRequest);
+    }
+    return resolveAcrossProviders(ctx, exclude);
+  })();
+
+  const promise = Promise.all([streamPromise, externalSubtitlesPromise])
+    .then(([stream, externalSubtitles]) => {
       const tokenExpiry = Number.isFinite(stream.expiresAt)
         ? (stream.expiresAt as number) - 60_000
         : now + STREAM_CACHE_TTL_MS;
@@ -1185,8 +1984,10 @@ async function resolveWithCache(
         streamUrl: stream.streamUrl,
         streamType: stream.streamType,
         masterPlaylist: stream.masterPlaylist,
-        subtitles: stream.subtitles,
+        subtitles: mergeSubtitles(stream.subtitles, externalSubtitles),
         audioTracks: stream.audioTracks,
+        activeAudioId: stream.activeAudioId,
+        preferredAudioLanguage: stream.preferredAudioLanguage,
         expiresAt,
       };
       streamCache.set(key, { value: resolved, expiresAt });
@@ -1202,22 +2003,16 @@ async function resolveWithCache(
 
 export function resolveMovieStream(
   tmdbId: string,
-  options?: { refresh?: boolean; exclude?: string[] }
+  options?: { refresh?: boolean; exclude?: string[]; audio?: string }
 ): Promise<ResolvedStream> {
-  return resolveWithCache(
-    "movie",
-    tmdbId,
-    undefined,
-    undefined,
-    options
-  );
+  return resolveWithCache("movie", tmdbId, undefined, undefined, options);
 }
 
 export function resolveTvStream(
   tmdbId: string,
   season: string,
   episode: string,
-  options?: { refresh?: boolean; exclude?: string[] }
+  options?: { refresh?: boolean; exclude?: string[]; audio?: string }
 ): Promise<ResolvedStream> {
   return resolveWithCache("tv", tmdbId, season, episode, options);
 }

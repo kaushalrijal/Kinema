@@ -28,13 +28,46 @@ export async function OPTIONS() {
   return corsResponse(null, 204);
 }
 
+function srtToVtt(input: string) {
+  const text = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  if (/^WEBVTT/.test(text.trimStart())) return text;
+
+  const cues: string[] = [];
+  const blocks = text.split(/\n{2,}/);
+  for (const block of blocks) {
+    const lines = block.split("\n").map((line) => line.trimEnd());
+    const timingIndex = lines.findIndex((line) => line.includes("-->"));
+    if (timingIndex === -1) continue;
+    const timing = lines[timingIndex]
+      .trim()
+      .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")
+      .replace(/(\d{2}:\d{2}),(\d{3})/g, "00:$1.$2")
+      .replace(/\s+X1:.*$/i, "");
+    const body = lines
+      .slice(timingIndex + 1)
+      .map((line) =>
+        line
+          .replace(/<font[^>]*>/gi, "")
+          .replace(/<\/font>/gi, "")
+          .replace(/\{\\[^}]+\}/g, "")
+      )
+      .join("\n")
+      .trim();
+    if (!timing || !body) continue;
+    cues.push(`${timing}\n${body}`);
+  }
+
+  return `WEBVTT\n\n${cues.join("\n\n")}${cues.length ? "\n" : ""}`;
+}
+
 export async function GET(request: NextRequest) {
   const params = request.nextUrl.searchParams;
   const provider = params.get("p") || "";
   const targetUrl = params.get("url") || "";
   const signature = params.get("sig") || "";
+  const referer = params.get("ref") || "";
 
-  if (!verifyProxySignature(provider, targetUrl, signature)) {
+  if (!verifyProxySignature(provider, targetUrl, signature, referer)) {
     return corsResponse("Forbidden", 403);
   }
 
@@ -51,6 +84,10 @@ export async function GET(request: NextRequest) {
   const upstreamHeaders: Record<string, string> = {
     ...PROXY_HEADERS[provider as ProxyProvider],
   };
+  if ((provider === "meowtv" || provider === "castle") && referer) {
+    upstreamHeaders.Referer = referer;
+    delete upstreamHeaders.Origin;
+  }
   const range = request.headers.get("range");
   if (range) upstreamHeaders.Range = range;
 
@@ -73,6 +110,19 @@ export async function GET(request: NextRequest) {
   const contentType = upstream.headers.get("content-type") || "";
   const finalUrl = upstream.url || parsed.toString();
   const targetPath = parsed.pathname.toLowerCase();
+
+  if (
+    provider === "subtitle" ||
+    /subrip|x-subrip/i.test(contentType) ||
+    /\.srt$/i.test(targetPath)
+  ) {
+    const text = await upstream.text();
+    return corsResponse(srtToVtt(text), 200, {
+      "Content-Type": "text/vtt; charset=utf-8",
+      "Cache-Control": "public, max-age=3600",
+    });
+  }
+
   const looksLikePlaylist =
     /mpegurl/i.test(contentType) ||
     /\.(m3u8|txt)$/.test(targetPath) ||
@@ -85,7 +135,8 @@ export async function GET(request: NextRequest) {
         text,
         finalUrl,
         provider as ProxyProvider,
-        false
+        false,
+        referer
       );
       return corsResponse(rewritten, 200, {
         "Content-Type": "application/vnd.apple.mpegurl",

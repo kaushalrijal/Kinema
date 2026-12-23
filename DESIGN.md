@@ -214,9 +214,9 @@ Corners are nearly square: 2px radius on cells, buttons, badges, fields, cards a
 - **Idle state:** bright backdrop still with a centered 64px Action Blue play square and a framed title chip bottom-left.
 - **Chrome:** always film-black/white regardless of site theme. Top row: framed title chip and "via Provider" source chip. Bottom: 10px white perf rail over a film-black/95 control bar.
 - **Seek bar:** 6px track (white/25) with white/40 buffered fill, Action Blue progress fill and a white-ringed blue play head; invisible full-width range input for keyboard/touch; hover time tooltip in a framed film-black chip.
-- **Controls:** play/pause/replay, ±10s skip (glyph includes "10"), mute + blue volume slider (desktop), time readout, quality label, speed label, captions toggle (blue when on), audio language label, PiP, fullscreen; mobile collapses speed/audio/PiP into a "More" menu.
-- **Menus:** one overlay anchored to the film frame; white 2px border, film-black fill, hard offset shadow, 10px tracked headers, 14px items with blue check marks. Desktop floats above the bar; mobile spans the frame width below the player.
-- **States:** buffering spinner (square, Action Blue top edge), muted-autoplay "Tap to unmute" chip, transient toast under the top chips, error overlay with framed alert icon, plain explanation and an Action Blue "Try another source" button. Controls auto-hide after 3s of playback idle and return on pointer, touch or focus.
+- **Controls:** play/pause/replay, ±10s skip (glyph includes "10"), mute + blue volume slider (desktop), time readout, quality label, speed label, captions toggle (blue when on), audio language label, download, PiP, fullscreen; mobile collapses speed/audio/download/PiP into a "More" menu (Speed grid, Audio row, Download video row, Window row).
+- **Menus:** one overlay anchored to the film frame; white 2px border, film-black fill, hard offset shadow, 10px tracked headers, 14px items with blue check marks, hidden-scrollbar scrolling. Desktop floats above the bar; mobile spans the frame width below the player. Captions and audio menus are searchable when long: captions shows "Subtitles · N languages", audio shows "Audio · Current" plus per-item provider attribution and quiet "Searching all sources…" / "Searching more sources…" status lines while discovery runs. Download lists quality choices with "Audio: Current" above them.
+- **States:** buffering spinner (square, Action Blue top edge), muted-autoplay "Tap to unmute" chip, transient toast under the top chips (including "Download started" and audio-switch messages), error overlay with framed alert icon, plain explanation and an Action Blue "Try another source" button. Controls auto-hide after 3s of playback idle and return on pointer, touch or focus.
 
 ## Do's and Don'ts
 
@@ -226,6 +226,7 @@ Corners are nearly square: 2px radius on cells, buttons, badges, fields, cards a
 - **Do** invert polarity completely in dark mode: film-black ground, near-black cells with white frames, white rails with dark holes, black text on the lighter blue.
 - **Do** leave artwork bright and place text on solid cells with 2px frames.
 - **Do** keep the player chrome film-black/white in both themes, with menus dropping below the frame on mobile and floating above the bar on desktop.
+- **Do** keep source attribution quiet: provider names sit in small tracked caps under audio languages, never as extra buttons or badges.
 - **Do** use flat surfaces and hard offset shadows for floating sheets; use 2px focus rings everywhere.
 
 ### Don't:

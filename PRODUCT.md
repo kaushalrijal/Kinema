@@ -23,14 +23,17 @@ Open decision — no differentiator has been chosen. The product currently compe
 - Runs as a Next.js site (App Router, TypeScript, Tailwind) the owner develops and deploys personally.
 - Catalog and artwork come from the TMDB API at runtime; TMDB attribution is a legal requirement of using it.
 - Playback is resolved server-side by Kinema's own multi-provider resolver and played in the custom in-page player. No third-party embed iframes, no provider pages, no popups, no ad scripts.
-- Provider chain: VixSrc is primary; movies fall back through LookMovie, Castle, WatchOut, MeowTV, and shows through Castle, WatchOut, MeowTV. Streams that need special request headers or same-origin delivery go through Kinema's HMAC-signed `/api/stream/proxy`; external subtitle files use the same signed proxy.
+- Provider chain: VixSrc is primary; movies fall back through LookMovie, Castle, WatchOut, MeowTV, and shows through Castle, WatchOut, MeowTV. Streams that need special request headers or same-origin delivery go through Kinema's HMAC-signed `/api/stream/proxy` (WatchOut, MeowTV, Castle, and external subtitle files).
+- Subtitles combine the active provider's HLS tracks with OpenSubtitles v3 results via Stremio (no key required), normalized and deduplicated by language, preferring UTF-8/high-grade results. External SRT files are converted to WebVTT by the signed proxy.
+- Audio options are discovered across providers: VixSrc and WatchOut HLS audio tracks, Castle individual-language video tracks, and MeowTV server languages (English, Hindi, Auto). Choosing an option switches HLS tracks locally when possible, otherwise resolves the stream with an audio-specific `?audio=` parameter and reloads at the same position and play state.
+- Offline downloads are remuxed server-side by ffmpeg into a fragmented MP4 (`/api/stream/download/...`) with the chosen quality and audio language, streamed to the browser with a descriptive filename; no re-encoding.
 - Kinema hosts no media itself. Streams come from third-party sources; their availability is environmental and can change without notice.
 - Light and dark themes, persisted; desktop and mobile web.
 
 ## Capabilities and Constraints
 
 - Routes: home (hero + rails), movies (popular movies), shows (popular shows), search (query + filters: genre/type/year/rating/sort), watch movie, watch series (season/episode selects), about (incl. contact form).
-- Custom player: idle poster + one-click play, quality selector (auto/manual), captions/subtitles (HLS and external WebVTT), audio track selector (English preferred), playback speed, volume/mute, seek bar with buffered track and hover time, ±10s skip, fullscreen, picture-in-picture, keyboard shortcuts, buffering/error/retry states, auto-hide controls, responsive mobile layout with touch-friendly panels.
+- Custom player: idle poster + one-click play, quality selector (auto/manual), searchable captions menu (HLS and external WebVTT, many languages, language count and search), searchable audio menu aggregating languages and sources (provider-labelled, with loading state while slower sources are queried), offline download menu (quality choices with the current audio language noted), playback speed, volume/mute, seek bar with buffered track and hover time, ±10s skip, fullscreen, picture-in-picture, keyboard shortcuts, buffering/error/retry states, auto-hide controls, responsive mobile layout with touch-friendly panels. On mobile, audio and download live under the More menu.
 - Resolution prefetches while the watch page is open; retry excludes the failed provider and asks the resolver for another source.
 - Terminology: "Shows" (not "Series") across the UI.
 - Legal framing is binding: the site must always present itself honestly as a catalogue that hosts no films or media, with playback supplied by third-party sources.

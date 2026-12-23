@@ -4,6 +4,16 @@ export interface StreamAudioTrack {
   isDefault: boolean;
 }
 
+export interface AudioOption {
+  id: string;
+  label: string;
+  language: string;
+  provider: string;
+  providerId: string;
+  kind: "hls" | "stream";
+  isDefault?: boolean;
+}
+
 export interface StreamSubtitleTrack {
   label: string;
   language: string;
@@ -19,6 +29,8 @@ export interface StreamResponse {
   masterPlaylist?: string;
   subtitles?: StreamSubtitleTrack[];
   audioTracks?: StreamAudioTrack[];
+  activeAudioId?: string;
+  preferredAudioLanguage?: string;
   expiresAt?: number;
   error?: string;
 }
@@ -28,8 +40,14 @@ interface CacheEntry {
   timestamp: number;
 }
 
+interface AudioOptionsCacheEntry {
+  promise: Promise<AudioOption[]>;
+  timestamp: number;
+}
+
 const STREAM_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
 const streamClientCache = new Map<string, CacheEntry>();
+const audioOptionsCache = new Map<string, AudioOptionsCacheEntry>();
 const prefetchedMedia = new Set<string>();
 
 function parseAttribute(line: string, name: string) {
@@ -139,20 +157,27 @@ async function prefetchFirstMedia(data: StreamResponse) {
 
 export function fetchStream(
   endpoint: string,
-  options?: { refresh?: boolean; exclude?: string[] }
+  options?: { refresh?: boolean; exclude?: string[]; audio?: string }
 ): Promise<StreamResponse> {
   const now = Date.now();
   const exclude = options?.exclude ?? [];
+  const audio = options?.audio || "";
+  const cacheKey = `${endpoint}|audio:${audio}`;
   const bypassCache = Boolean(options?.refresh) || exclude.length > 0;
-  const cached = streamClientCache.get(endpoint);
+  const cached = streamClientCache.get(cacheKey);
 
-  if (!bypassCache && cached && now - cached.timestamp < STREAM_CLIENT_CACHE_TTL_MS) {
+  if (
+    !bypassCache &&
+    cached &&
+    now - cached.timestamp < STREAM_CLIENT_CACHE_TTL_MS
+  ) {
     return cached.promise;
   }
 
   const params = new URLSearchParams();
   if (options?.refresh) params.set("refresh", "1");
   if (exclude.length > 0) params.set("exclude", exclude.join(","));
+  if (audio) params.set("audio", audio);
   const query = params.toString();
   const url = `${endpoint}${query ? `${endpoint.includes("?") ? "&" : "?"}${query}` : ""}`;
 
@@ -165,13 +190,13 @@ export function fetchStream(
       return data;
     })
     .catch((error) => {
-      if (streamClientCache.get(endpoint)?.promise === promise) {
-        streamClientCache.delete(endpoint);
+      if (streamClientCache.get(cacheKey)?.promise === promise) {
+        streamClientCache.delete(cacheKey);
       }
       throw error;
     });
 
-  streamClientCache.set(endpoint, { promise, timestamp: now });
+  streamClientCache.set(cacheKey, { promise, timestamp: now });
   return promise;
 }
 
@@ -185,4 +210,63 @@ export function prefetchStream(endpoint: string) {
     .catch(() => {
       // Prefetch failures are non-fatal; the player will retry on click.
     });
+}
+
+export function fetchAudioOptions(
+  sourceEndpoint: string,
+  options?: {
+    refresh?: boolean;
+    only?: string;
+    exclude?: string[];
+  }
+): Promise<AudioOption[]> {
+  const endpoint = sourceEndpoint.replace(
+    "/api/stream/",
+    "/api/stream/audio/"
+  );
+  const params = new URLSearchParams();
+  if (options?.only) params.set("only", options.only);
+  if (options?.exclude?.length) {
+    params.set("exclude", options.exclude.join(","));
+  }
+  if (options?.refresh) params.set("refresh", "1");
+  const query = params.toString();
+  const url = `${endpoint}${query ? `${endpoint.includes("?") ? "&" : "?"}${query}` : ""}`;
+  const now = Date.now();
+  const cached = audioOptionsCache.get(url);
+  if (
+    !options?.refresh &&
+    cached &&
+    now - cached.timestamp < STREAM_CLIENT_CACHE_TTL_MS
+  ) {
+    return cached.promise;
+  }
+  if (options?.refresh) audioOptionsCache.delete(url);
+
+  const promise = fetch(url, { cache: "no-store" })
+    .then(async (response) => {
+      const data = (await response.json()) as {
+        options?: AudioOption[];
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(data.error || "Unable to load audio options");
+      }
+      const result = Array.isArray(data.options) ? data.options : [];
+      // Never hold on to an empty answer: a failed provider should be retried
+      // the next time the menu opens.
+      if (result.length === 0 && audioOptionsCache.get(url)?.promise === promise) {
+        audioOptionsCache.delete(url);
+      }
+      return result;
+    })
+    .catch((error) => {
+      if (audioOptionsCache.get(url)?.promise === promise) {
+        audioOptionsCache.delete(url);
+      }
+      throw error;
+    });
+
+  audioOptionsCache.set(url, { promise, timestamp: now });
+  return promise;
 }

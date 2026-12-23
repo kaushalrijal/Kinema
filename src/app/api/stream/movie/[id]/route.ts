@@ -8,13 +8,18 @@ export async function GET(
   { params }: { params: { id: string } }
 ) {
   const refresh = request.nextUrl.searchParams.get("refresh") === "1";
+  const audio = request.nextUrl.searchParams.get("audio") || undefined;
   const exclude = (request.nextUrl.searchParams.get("exclude") || "")
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean);
 
   try {
-    const stream = await resolveMovieStream(params.id, { refresh, exclude });
+    const stream = await resolveMovieStream(params.id, {
+      refresh,
+      exclude,
+      audio,
+    });
     const payload = materializeStream(stream, request.nextUrl.origin);
 
     return NextResponse.json(payload, {

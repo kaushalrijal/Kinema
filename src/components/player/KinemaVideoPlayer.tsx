@@ -11,7 +11,10 @@ import React, {
 } from "react";
 import { PlayGlyph } from "@/components/ui/PlayButton";
 import {
+  fetchAudioOptions,
   fetchStream,
+  type AudioOption,
+  type StreamAudioTrack,
   type StreamSubtitleTrack,
 } from "@/lib/streamClient";
 
@@ -33,9 +36,132 @@ interface TrackOption {
   lang: string;
 }
 
-type MenuId = "quality" | "speed" | "captions" | "audio" | "more" | null;
+interface CaptionOption {
+  key: string;
+  label: string;
+  lang: string;
+  source: "provider" | "external";
+}
+
+type MenuId =
+  | "quality"
+  | "speed"
+  | "captions"
+  | "audio"
+  | "download"
+  | "more"
+  | null;
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+const LANG_ALIASES: Record<string, string> = {
+  eng: "en",
+  english: "en",
+  spa: "es",
+  spanish: "es",
+  fra: "fr",
+  fre: "fr",
+  french: "fr",
+  deu: "de",
+  ger: "de",
+  german: "de",
+  ita: "it",
+  italian: "it",
+  por: "pt",
+  portuguese: "pt",
+  pob: "pt-br",
+  rus: "ru",
+  russian: "ru",
+  ukr: "uk",
+  ukrainian: "uk",
+  ara: "ar",
+  arabic: "ar",
+  hin: "hi",
+  hindi: "hi",
+  tam: "ta",
+  tamil: "ta",
+  tel: "te",
+  telugu: "te",
+  mal: "ml",
+  malayalam: "ml",
+  kan: "kn",
+  kannada: "kn",
+  ben: "bn",
+  bengali: "bn",
+  jpn: "ja",
+  japanese: "ja",
+  kor: "ko",
+  korean: "ko",
+  zho: "zh",
+  zht: "zh-hant",
+  zhe: "zh-hant",
+  chi: "zh",
+  chinese: "zh",
+  pol: "pl",
+  polish: "pl",
+  nld: "nl",
+  dut: "nl",
+  dutch: "nl",
+  swe: "sv",
+  swedish: "sv",
+  nor: "no",
+  norwegian: "no",
+  dan: "da",
+  danish: "da",
+  fin: "fi",
+  finnish: "fi",
+  ell: "el",
+  gre: "el",
+  greek: "el",
+  tur: "tr",
+  turkish: "tr",
+  heb: "he",
+  hebrew: "he",
+  fas: "fa",
+  per: "fa",
+  persian: "fa",
+  ces: "cs",
+  cze: "cs",
+  czech: "cs",
+  hun: "hu",
+  hungarian: "hu",
+  ron: "ro",
+  rum: "ro",
+  romanian: "ro",
+  tha: "th",
+  thai: "th",
+  vie: "vi",
+  vietnamese: "vi",
+  ind: "id",
+  indonesian: "id",
+  msa: "ms",
+  may: "ms",
+  malay: "ms",
+  fil: "fil",
+  tagalog: "fil",
+  original: "und",
+  auto: "und",
+  ost: "und",
+};
+
+function normalizeLang(raw: string) {
+  const value = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, "-");
+  if (!value) return "";
+  if (LANG_ALIASES[value]) return LANG_ALIASES[value];
+  const base = value.split("-")[0];
+  return LANG_ALIASES[base] || base;
+}
+
+function slugifyLang(raw: string) {
+  return (
+    normalizeLang(raw)
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "audio"
+  );
+}
 
 function formatTime(seconds: number) {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
@@ -212,6 +338,38 @@ const MoreIcon = ({ className = "h-5 w-5" }: IconProps) => (
   </svg>
 );
 
+const DownloadIcon = ({ className = "h-5 w-5" }: IconProps) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M12 4v10" />
+    <path d="M8 10.5l4 4 4-4" />
+    <path d="M4.5 19h15" />
+  </svg>
+);
+
+const ChevronRightIcon = ({ className = "h-4 w-4" }: IconProps) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M9 5l7 7-7 7" />
+  </svg>
+);
+
 const CheckIcon = ({ className = "h-4 w-4" }: IconProps) => (
   <svg
     viewBox="0 0 24 24"
@@ -259,8 +417,12 @@ export default function KinemaVideoPlayer({
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const excludedRef = useRef<string[]>([]);
   const lastEndpointRef = useRef("");
+  const lastRetryNonceRef = useRef(0);
   const resumePositionRef = useRef(0);
+  const resumePlayRef = useRef(true);
   const audioChosenRef = useRef(false);
+  const preferredAudioLanguageRef = useRef<string | null>(null);
+  const serverAudioTracksRef = useRef<StreamAudioTrack[]>([]);
   const rateRef = useRef(1);
   const playingRef = useRef(false);
   const busyRef = useRef(false);
@@ -274,6 +436,18 @@ export default function KinemaVideoPlayer({
   const [provider, setProvider] = useState<string | null>(null);
   const [providerId, setProviderId] = useState<string | null>(null);
   const [subtitles, setSubtitles] = useState<StreamSubtitleTrack[]>([]);
+  const [serverAudioTracks, setServerAudioTracks] = useState<
+    StreamAudioTrack[]
+  >([]);
+  const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
+  const [audioOptions, setAudioOptions] = useState<AudioOption[]>([]);
+  const [audioOptionsLoading, setAudioOptionsLoading] = useState(false);
+  const [audioOptionsLoaded, setAudioOptionsLoaded] = useState(false);
+  const [audioOptionsSearchingMore, setAudioOptionsSearchingMore] =
+    useState(false);
+  const [selectedAudio, setSelectedAudio] = useState<AudioOption | null>(null);
+  const [audioRequest, setAudioRequest] = useState<AudioOption | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
   const [mutedByAutoplay, setMutedByAutoplay] = useState(false);
   const [startsMuted] = useState(() => {
@@ -305,11 +479,57 @@ export default function KinemaVideoPlayer({
   const [controlsVisible, setControlsVisible] = useState(true);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [captionQuery, setCaptionQuery] = useState("");
+  const [audioQuery, setAudioQuery] = useState("");
 
   const externalSubtitles = useMemo(
     () => subtitles.filter((subtitle) => Boolean(subtitle.url)),
     [subtitles]
   );
+
+  const captionOptions = useMemo<CaptionOption[]>(() => {
+    const hlsLangs = new Set(
+      hlsSubtitleTracks
+        .map((track) => normalizeLang(track.lang || track.label))
+        .filter(Boolean)
+    );
+    const options: CaptionOption[] = [
+      ...hlsSubtitleTracks.map((track, index) => ({
+        key: `hls:${index}`,
+        label: track.label,
+        lang: track.lang,
+        source: "provider" as const,
+      })),
+      ...externalSubtitles
+        .map((track, index) => ({ track, index }))
+        .filter(
+          ({ track }) =>
+            !hlsLangs.has(normalizeLang(track.language || track.label))
+        )
+        .map(({ track, index }) => ({
+          key: `ext:${index}`,
+          label: track.label,
+          lang: track.language,
+          source: "external" as const,
+        })),
+    ];
+    return options.sort(
+      (a, b) =>
+        a.label.localeCompare(b.label) ||
+        (a.source === b.source ? 0 : a.source === "provider" ? -1 : 1)
+    );
+  }, [externalSubtitles, hlsSubtitleTracks]);
+
+  const filteredCaptionOptions = useMemo(() => {
+    const query = captionQuery.trim().toLowerCase();
+    if (!query) return captionOptions;
+    return captionOptions.filter(
+      (option) =>
+        option.label.toLowerCase().includes(query) ||
+        option.lang.toLowerCase().includes(query) ||
+        normalizeLang(option.lang).includes(query)
+    );
+  }, [captionOptions, captionQuery]);
 
   playingRef.current = playing;
   busyRef.current = loading || buffering || Boolean(error) || !started;
@@ -468,11 +688,17 @@ export default function KinemaVideoPlayer({
       lastEndpointRef.current = sourceEndpoint;
       excludedRef.current = [];
       resumePositionRef.current = 0;
+      resumePlayRef.current = true;
     }
     const isRetry =
-      !endpointChanged && lastEndpointRef.current === sourceEndpoint && retryNonce > 0;
+      !endpointChanged &&
+      retryNonce > 0 &&
+      retryNonce !== lastRetryNonceRef.current;
+    lastRetryNonceRef.current = retryNonce;
+    const requestedAudio = endpointChanged ? null : audioRequest;
     const exclude = isRetry ? [...excludedRef.current] : [];
     const resumePosition = resumePositionRef.current;
+    const shouldAutoPlay = resumePlayRef.current;
 
     setError(null);
     setLoading(true);
@@ -480,6 +706,10 @@ export default function KinemaVideoPlayer({
     setProvider(null);
     setProviderId(null);
     setSubtitles([]);
+    setServerAudioTracks([]);
+    serverAudioTracksRef.current = [];
+    setActiveAudioId(null);
+    preferredAudioLanguageRef.current = null;
     setLevels([]);
     setQualityLevel(-1);
     setActiveLevel(-1);
@@ -487,6 +717,7 @@ export default function KinemaVideoPlayer({
     setAudioTrackIndex(0);
     setHlsSubtitleTracks([]);
     setCaptionKey("off");
+    setCaptionQuery("");
     setPlaying(false);
     setEnded(false);
     setCurrentTime(0);
@@ -496,6 +727,14 @@ export default function KinemaVideoPlayer({
     setOpenMenu(null);
     setHoverTime(null);
     audioChosenRef.current = false;
+    if (endpointChanged) {
+      setAudioOptions([]);
+      setAudioOptionsLoaded(false);
+      setAudioOptionsLoading(false);
+      setAudioRequest(null);
+      setSelectedAudio(null);
+      setAudioQuery("");
+    }
     externalTrackRefs.current.forEach((element) => {
       try {
         if (element.track) element.track.mode = "disabled";
@@ -514,6 +753,7 @@ export default function KinemaVideoPlayer({
         const data = await fetchStream(sourceEndpoint, {
           refresh: isRetry,
           exclude,
+          audio: requestedAudio?.id,
         });
 
         if (cancelled) return;
@@ -521,6 +761,28 @@ export default function KinemaVideoPlayer({
         setProvider(data.provider);
         setProviderId(data.providerId || null);
         setSubtitles(data.subtitles || []);
+        const incomingServerTracks = data.audioTracks || [];
+        serverAudioTracksRef.current = incomingServerTracks;
+        setServerAudioTracks(incomingServerTracks);
+        setActiveAudioId(data.activeAudioId || null);
+        preferredAudioLanguageRef.current =
+          data.preferredAudioLanguage || requestedAudio?.language || null;
+
+        if (requestedAudio) {
+          setSelectedAudio(requestedAudio);
+        } else if (data.activeAudioId && incomingServerTracks.length === 1) {
+          const track = incomingServerTracks[0];
+          setSelectedAudio({
+            id: data.activeAudioId,
+            label: track.label,
+            language: normalizeLang(track.language || track.label),
+            provider: data.provider,
+            providerId: data.providerId || data.provider.toLowerCase(),
+            kind: data.activeAudioId.includes(":hls:") ? "hls" : "stream",
+          });
+        } else if (!endpointChanged && !data.activeAudioId) {
+          setSelectedAudio(null);
+        }
         video!.pause();
         video!.removeAttribute("src");
         video!.load();
@@ -533,6 +795,7 @@ export default function KinemaVideoPlayer({
         const attemptPlay = () => {
           if (cancelled || didAutoPlay) return;
           didAutoPlay = true;
+          if (!shouldAutoPlay) return;
           const playPromise = video!.play();
           if (playPromise) {
             playPromise.catch((playError: unknown) => {
@@ -576,25 +839,61 @@ export default function KinemaVideoPlayer({
             if (!hls || audioChosenRef.current) return;
             const tracks = hls.audioTracks || [];
             if (tracks.length === 0) return;
-            const preferredIndex = tracks.findIndex(
-              (track) =>
-                /^(en|eng)$/i.test(track.lang || "") ||
-                /english/i.test(track.name || "")
-            );
+            const preferred = preferredAudioLanguageRef.current;
+            const preferredNorm = normalizeLang(preferred || "");
+            let preferredIndex = -1;
+            if (preferredNorm) {
+              preferredIndex = tracks.findIndex((track) => {
+                const trackLang = normalizeLang(track.lang || "");
+                const trackName = normalizeLang(track.name || "");
+                return (
+                  (trackLang && trackLang === preferredNorm) ||
+                  (trackName && trackName === preferredNorm)
+                );
+              });
+            }
+            if (preferredIndex < 0) {
+              preferredIndex = tracks.findIndex(
+                (track) =>
+                  /^(en|eng)$/i.test(track.lang || "") ||
+                  /english/i.test(track.name || "")
+              );
+            }
             const targetIndex = preferredIndex >= 0 ? preferredIndex : 0;
             audioChosenRef.current = true;
             if (hls.audioTrack !== targetIndex) hls.audioTrack = targetIndex;
             setAudioTrackIndex(targetIndex);
+            if (!requestedAudio) {
+              const track = tracks[targetIndex];
+              const label =
+                track.name || track.lang || `Audio ${targetIndex + 1}`;
+              const language = normalizeLang(track.lang || track.name || "");
+              const pid = data.providerId || data.provider.toLowerCase();
+              setSelectedAudio({
+                id: `${pid}:hls:${language || slugifyLang(label)}`,
+                label,
+                language,
+                provider: data.provider,
+                providerId: pid,
+                kind: "hls",
+              });
+            }
           };
 
           const syncAudioTracks = () => {
             if (!hls) return;
             const tracks = hls.audioTracks || [];
+            const mapped = tracks.map((track, index) => ({
+              label: track.name || track.lang || `Audio ${index + 1}`,
+              lang: track.lang || "",
+            }));
             setAudioTracks(
-              tracks.map((track, index) => ({
-                label: track.name || track.lang || `Audio ${index + 1}`,
-                lang: track.lang || "",
-              }))
+              mapped.length > 0
+                ? mapped
+                : serverAudioTracksRef.current.map((track) => ({
+                    label: track.label,
+                    lang: track.language,
+                  }))
             );
             pickPreferredAudio();
           };
@@ -761,7 +1060,84 @@ export default function KinemaVideoPlayer({
       hls?.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [started, sourceEndpoint, retryNonce, startsMuted]);
+  }, [started, sourceEndpoint, retryNonce, reloadNonce, startsMuted]);
+
+  /* ----------------------------- audio options ------------------------- */
+
+  const loadAudioOptions = useCallback(async () => {
+    if (!started || audioOptionsLoading || audioOptionsLoaded) return;
+    setAudioOptionsLoading(true);
+    setAudioOptionsSearchingMore(true);
+    try {
+      const mergeOptions = (incoming: AudioOption[]) => {
+        if (incoming.length === 0) return;
+        setAudioOptions((previous) => {
+          const map = new Map(previous.map((option) => [option.id, option]));
+          for (const option of incoming) map.set(option.id, option);
+          return Array.from(map.values());
+        });
+      };
+      const fastPromise = fetchAudioOptions(sourceEndpoint, {
+        exclude: ["meowtv"],
+      })
+        .then((options) => {
+          mergeOptions(options);
+          setAudioOptionsLoaded(true);
+          setAudioOptionsLoading(false);
+        })
+        .catch(() => {
+          setAudioOptionsLoaded(true);
+          setAudioOptionsLoading(false);
+        });
+      const meowPromise = fetchAudioOptions(sourceEndpoint, {
+        only: "meowtv",
+      })
+        .then((options) => mergeOptions(options))
+        .catch(() => undefined)
+        .finally(() => setAudioOptionsSearchingMore(false));
+      await Promise.all([fastPromise, meowPromise]);
+    } catch {
+      // Discovery is best-effort; current tracks remain usable.
+    } finally {
+      setAudioOptionsLoaded(true);
+      setAudioOptionsLoading(false);
+      setAudioOptionsSearchingMore(false);
+    }
+  }, [
+    started,
+    sourceEndpoint,
+    audioOptionsLoading,
+    audioOptionsLoaded,
+  ]);
+
+  useEffect(() => {
+    if (!started) return;
+    if (openMenu === "audio" || openMenu === "more") {
+      void loadAudioOptions();
+    }
+  }, [openMenu, started, loadAudioOptions]);
+
+  useEffect(() => {
+    if (!audioOptions.length) return;
+    if (selectedAudio) {
+      const match = audioOptions.find(
+        (option) => option.id === selectedAudio.id
+      );
+      if (
+        match &&
+        (match.label !== selectedAudio.label ||
+          match.language !== selectedAudio.language ||
+          match.provider !== selectedAudio.provider)
+      ) {
+        setSelectedAudio(match);
+      }
+      return;
+    }
+    if (activeAudioId) {
+      const match = audioOptions.find((option) => option.id === activeAudioId);
+      if (match) setSelectedAudio(match);
+    }
+  }, [audioOptions, selectedAudio, activeAudioId]);
 
   /* ------------------------------- actions ----------------------------- */
 
@@ -888,16 +1264,103 @@ export default function KinemaVideoPlayer({
   );
 
   const chooseAudio = useCallback(
-    (index: number) => {
-      const hls = hlsRef.current;
-      audioChosenRef.current = true;
-      if (hls) hls.audioTrack = index;
-      setAudioTrackIndex(index);
+    async (option: AudioOption) => {
       setOpenMenu(null);
-      const label = audioTracks[index]?.label;
-      if (label) showToast(`Audio: ${label}`);
+      const currentPid = providerId || (provider ? provider.toLowerCase() : "");
+      const wanted = normalizeLang(option.language || option.label);
+
+      if (selectedAudio?.id === option.id) {
+        showToast(`Audio: ${option.label}`);
+        return;
+      }
+
+      const hls = hlsRef.current;
+      if (option.kind === "hls" && option.providerId === currentPid && hls) {
+        const tracks = hls.audioTracks || [];
+        const index = tracks.findIndex((track) => {
+          const trackLang = normalizeLang(track.lang || "");
+          const trackName = normalizeLang(track.name || "");
+          return (
+            (trackLang && trackLang === wanted) ||
+            (trackName && trackName === wanted)
+          );
+        });
+        if (index >= 0) {
+          audioChosenRef.current = true;
+          if (hls.audioTrack !== index) hls.audioTrack = index;
+          setAudioTrackIndex(index);
+          setSelectedAudio(option);
+          setAudioRequest(option);
+          showToast(`Audio: ${option.label}`);
+          return;
+        }
+      }
+
+      if (activeAudioId === option.id && option.providerId === currentPid) {
+        setSelectedAudio(option);
+        showToast(`Audio: ${option.label}`);
+        return;
+      }
+
+      const video = videoRef.current;
+      resumePositionRef.current =
+        video && video.currentTime > 0
+          ? video.currentTime
+          : resumePositionRef.current;
+      resumePlayRef.current = video ? !video.paused : true;
+      showToast(`Loading ${option.label} audio…`);
+      try {
+        await fetchStream(sourceEndpoint, { audio: option.id });
+      } catch {
+        showToast(`Could not load ${option.label} audio`);
+        return;
+      }
+      setAudioRequest(option);
+      setSelectedAudio(option);
+      setReloadNonce((nonce) => nonce + 1);
     },
-    [audioTracks, showToast]
+    [
+      provider,
+      providerId,
+      selectedAudio,
+      activeAudioId,
+      sourceEndpoint,
+      showToast,
+    ]
+  );
+
+  const buildDownloadUrl = useCallback(
+    (height: number) => {
+      const base = sourceEndpoint.replace(
+        "/api/stream/",
+        "/api/stream/download/"
+      );
+      const [pathname, query] = base.split("?");
+      const params = new URLSearchParams(query || "");
+      if (height > 0) params.set("quality", String(height));
+      const audioId = selectedAudio?.id || activeAudioId;
+      if (audioId) params.set("audio", audioId);
+      const queryString = params.toString();
+      return `${pathname}${queryString ? `?${queryString}` : ""}`;
+    },
+    [sourceEndpoint, selectedAudio, activeAudioId]
+  );
+
+  const startDownload = useCallback(
+    (height: number, label: string) => {
+      const url = buildDownloadUrl(height);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "";
+      anchor.rel = "noopener";
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setOpenMenu(null);
+      showToast(`Download started · ${label}`);
+    },
+    [buildDownloadUrl, showToast]
   );
 
   const chooseCaptionFromMenu = useCallback(
@@ -1099,7 +1562,89 @@ export default function KinemaVideoPlayer({
   const hasQualityChoices = levels.length > 1;
   const captionsAvailable =
     hlsSubtitleTracks.length > 0 || externalSubtitles.length > 0;
-  const hasAudioChoices = audioTracks.length > 1;
+
+  const currentProviderId =
+    providerId || (provider ? provider.toLowerCase() : "");
+  const currentHlsTrack = audioTracks[audioTrackIndex];
+  const currentAudioLabel =
+    selectedAudio?.label ||
+    currentHlsTrack?.label ||
+    serverAudioTracks[0]?.label ||
+    "Audio";
+  const currentAudioLang =
+    selectedAudio?.language ||
+    currentHlsTrack?.lang ||
+    serverAudioTracks[0]?.language ||
+    "";
+  const currentAudioCode =
+    normalizeLang(currentAudioLang || currentAudioLabel)
+      .slice(0, 2)
+      .toUpperCase() || "AUDIO";
+
+  const menuAudioOptions: AudioOption[] = [];
+  const audioSeen = new Set<string>();
+  const addAudioOption = (option: AudioOption) => {
+    if (!option.id || audioSeen.has(option.id)) return;
+    audioSeen.add(option.id);
+    menuAudioOptions.push(option);
+  };
+  for (const option of audioOptions) addAudioOption(option);
+  if (selectedAudio) addAudioOption(selectedAudio);
+  if (audioTracks.length > 1) {
+    audioTracks.forEach((track) => {
+      const language = normalizeLang(track.lang || track.label);
+      addAudioOption({
+        id: `${currentProviderId || "current"}:hls:${
+          language || slugifyLang(track.label)
+        }`,
+        label: track.label,
+        language,
+        provider: provider || "Current",
+        providerId: currentProviderId || "current",
+        kind: "hls",
+      });
+    });
+  } else if (!selectedAudio && audioTracks.length === 1) {
+    const track = audioTracks[0];
+    const language = normalizeLang(track.lang || track.label);
+    addAudioOption({
+      id: `${currentProviderId || "current"}:hls:${
+        language || slugifyLang(track.label)
+      }`,
+      label: track.label,
+      language,
+      provider: provider || "Current",
+      providerId: currentProviderId || "current",
+      kind: "hls",
+    });
+  }
+  const sortedAudioOptions = [...menuAudioOptions].sort(
+    (a, b) =>
+      a.label.localeCompare(b.label) || a.provider.localeCompare(b.provider)
+  );
+  const audioQueryNorm = audioQuery.trim().toLowerCase();
+  const filteredAudioOptions = audioQueryNorm
+    ? sortedAudioOptions.filter(
+        (option) =>
+          option.label.toLowerCase().includes(audioQueryNorm) ||
+          option.language.toLowerCase().includes(audioQueryNorm) ||
+          normalizeLang(option.language).includes(audioQueryNorm) ||
+          option.provider.toLowerCase().includes(audioQueryNorm)
+      )
+    : sortedAudioOptions;
+  const isAudioActive = (option: AudioOption) => {
+    if (selectedAudio) return selectedAudio.id === option.id;
+    return activeAudioId === option.id;
+  };
+
+  const downloadQualities = Array.from(
+    new Set(levels.map((level) => level.height).filter((height) => height > 0))
+  )
+    .sort((a, b) => b - a)
+    .map((height) => ({ height, label: `${height}p` }));
+  if (downloadQualities.length === 0) {
+    downloadQualities.push({ height: 0, label: "Best available" });
+  }
 
   const ctrlButton =
     "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[2px] text-white transition-colors hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0a0a0a] max-[359px]:w-7 sm:h-9 sm:w-9";
@@ -1575,27 +2120,36 @@ export default function KinemaVideoPlayer({
                     )}
 
                     {/* Audio (desktop / tablet) */}
-                    {hasAudioChoices && (
-                      <div className="relative hidden sm:block">
-                        <button
-                          type="button"
-                          data-menu-trigger
-                          onClick={() => toggleMenu("audio")}
-                          aria-haspopup="menu"
-                          aria-expanded={openMenu === "audio"}
-                          aria-label={`Audio track: ${
-                            audioTracks[audioTrackIndex]?.label ?? "Audio"
-                          }`}
-                          title="Audio track"
-                          className={ctrlTextButton}
-                        >
-                          {audioTracks[audioTrackIndex]?.lang?.toUpperCase() ||
-                            "Audio"}
-                        </button>
-                      </div>
-                    )}
+                    <div className="relative hidden sm:block">
+                      <button
+                        type="button"
+                        data-menu-trigger
+                        onClick={() => toggleMenu("audio")}
+                        aria-haspopup="menu"
+                        aria-expanded={openMenu === "audio"}
+                        aria-label={`Audio track: ${currentAudioLabel}`}
+                        title="Audio track"
+                        className={ctrlTextButton}
+                      >
+                        {currentAudioCode}
+                      </button>
+                    </div>
 
-                    {/* More (mobile): speed, audio, PiP */}
+                    {/* Download (desktop / tablet) */}
+                    <button
+                      type="button"
+                      data-menu-trigger
+                      onClick={() => toggleMenu("download")}
+                      aria-haspopup="menu"
+                      aria-expanded={openMenu === "download"}
+                      aria-label="Download video"
+                      title="Download for offline viewing"
+                      className={`${ctrlButton} hidden sm:inline-flex`}
+                    >
+                      <DownloadIcon className="h-5 w-5" />
+                    </button>
+
+                    {/* More (mobile): speed, audio, download, PiP */}
                     <div className="relative sm:hidden">
                       <button
                         type="button"
@@ -1729,7 +2283,23 @@ export default function KinemaVideoPlayer({
               aria-label="Subtitles"
               className={panelClass}
             >
-              <div className={menuHeader}>Subtitles</div>
+              <div className="sticky top-0 z-10 bg-[#0a0a0a]">
+                <div className={menuHeader}>
+                  Subtitles · {captionOptions.length} languages
+                </div>
+                {captionOptions.length > 8 && (
+                  <div className="px-2 pb-2">
+                    <input
+                      type="search"
+                      value={captionQuery}
+                      onChange={(event) => setCaptionQuery(event.target.value)}
+                      placeholder="Search languages…"
+                      aria-label="Search subtitle languages"
+                      className="w-full rounded-[2px] border-2 border-white/20 bg-black px-2.5 py-1.5 text-xs text-white placeholder:text-white/40 focus:border-white/60 focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 role="menuitemradio"
@@ -1742,87 +2312,135 @@ export default function KinemaVideoPlayer({
                   <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
                 )}
               </button>
-              {hlsSubtitleTracks.map((track, index) => {
-                const key = `hls:${index}`;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={captionKey === key}
-                    onClick={() => chooseCaptionFromMenu(key)}
-                    className={menuItem(captionKey === key)}
-                  >
-                    <span>{track.label}</span>
-                    <span className="flex items-center gap-2">
-                      {track.lang && (
-                        <span className="text-[10px] uppercase tracking-wide text-white/45">
-                          {track.lang}
-                        </span>
-                      )}
-                      {captionKey === key && (
-                        <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
-              {externalSubtitles.map((track, index) => {
-                const key = `ext:${index}`;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={captionKey === key}
-                    onClick={() => chooseCaptionFromMenu(key)}
-                    className={menuItem(captionKey === key)}
-                  >
-                    <span>{track.label}</span>
-                    <span className="flex items-center gap-2">
-                      {track.language && (
-                        <span className="text-[10px] uppercase tracking-wide text-white/45">
-                          {track.language}
-                        </span>
-                      )}
-                      {captionKey === key && (
-                        <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
+              {filteredCaptionOptions.length === 0 && (
+                <div className="px-3 py-3 text-xs text-white/50">
+                  No matching languages.
+                </div>
+              )}
+              {filteredCaptionOptions.map((option) => (
+                <button
+                  key={option.key}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={captionKey === option.key}
+                  onClick={() => chooseCaptionFromMenu(option.key)}
+                  className={menuItem(captionKey === option.key)}
+                >
+                  <span className="min-w-0 truncate">{option.label}</span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    {option.lang && (
+                      <span className="text-[10px] uppercase tracking-wide text-white/45">
+                        {option.lang}
+                      </span>
+                    )}
+                    {captionKey === option.key && (
+                      <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
+                    )}
+                  </span>
+                </button>
+              ))}
             </div>
           )}
 
-          {openMenu === "audio" && hasAudioChoices && (
+          {openMenu === "audio" && (
             <div
               data-player-menu
               role="menu"
               aria-label="Audio track"
               className={panelClass}
             >
-              <div className={menuHeader}>Audio</div>
-              {audioTracks.map((track, index) => (
+              <div className="sticky top-0 z-10 bg-[#0a0a0a]">
+                <div className={menuHeader}>Audio · {currentAudioLabel}</div>
+                {sortedAudioOptions.length > 8 && (
+                  <div className="px-2 pb-2">
+                    <input
+                      type="search"
+                      value={audioQuery}
+                      onChange={(event) => setAudioQuery(event.target.value)}
+                      placeholder="Search audio languages…"
+                      aria-label="Search audio languages"
+                      className="w-full rounded-[2px] border-2 border-white/20 bg-black px-2.5 py-1.5 text-xs text-white placeholder:text-white/40 focus:border-white/60 focus:outline-none"
+                    />
+                  </div>
+                )}
+                {audioOptionsLoading && (
+                  <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-white/55">
+                    Searching all sources…
+                  </div>
+                )}
+                {!audioOptionsLoading && audioOptionsSearchingMore && (
+                  <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-white/40">
+                    Searching more sources…
+                  </div>
+                )}
+              </div>
+              {filteredAudioOptions.map((option) => (
                 <button
-                  key={`${track.label}-${index}`}
+                  key={option.id}
                   type="button"
                   role="menuitemradio"
-                  aria-checked={audioTrackIndex === index}
-                  onClick={() => chooseAudio(index)}
-                  className={menuItem(audioTrackIndex === index)}
+                  aria-checked={isAudioActive(option)}
+                  onClick={() => void chooseAudio(option)}
+                  className={menuItem(isAudioActive(option))}
                 >
-                  <span>{track.label}</span>
-                  <span className="flex items-center gap-2">
-                    {track.lang && (
+                  <span className="min-w-0">
+                    <span className="block truncate">{option.label}</span>
+                    <span className="block text-[10px] uppercase tracking-[0.08em] text-white/40">
+                      {option.provider}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    {option.language && (
                       <span className="text-[10px] uppercase tracking-wide text-white/45">
-                        {track.lang}
+                        {option.language}
                       </span>
                     )}
-                    {audioTrackIndex === index && (
+                    {isAudioActive(option) && (
                       <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
                     )}
                   </span>
+                </button>
+              ))}
+              {filteredAudioOptions.length === 0 && !audioOptionsLoading && (
+                <div className="px-3 py-3 text-xs text-white/50">
+                  No matching audio languages.
+                </div>
+              )}
+              {!audioOptionsLoading &&
+                !audioOptionsSearchingMore &&
+                audioOptionsLoaded &&
+                sortedAudioOptions.length <= 1 && (
+                  <div className="px-3 py-3 text-xs leading-relaxed text-white/50">
+                    Only one audio track was found for this title.
+                  </div>
+                )}
+            </div>
+          )}
+
+          {openMenu === "download" && (
+            <div
+              data-player-menu
+              role="menu"
+              aria-label="Download video"
+              className={panelClass}
+            >
+              <div className={menuHeader}>Download</div>
+              <div className="px-3 pb-2 text-[11px] leading-relaxed text-white/55">
+                MP4 file for offline viewing.
+                <br />
+                Audio:{" "}
+                <span className="text-white/85">{currentAudioLabel}</span>
+              </div>
+              {downloadQualities.map((quality) => (
+                <button
+                  key={quality.height}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => startDownload(quality.height, quality.label)}
+                  className={menuItem(false)}
+                >
+                  <span>{quality.label}</span>
+                  <DownloadIcon className="h-4 w-4 text-white/55" />
                 </button>
               ))}
             </div>
@@ -1854,26 +2472,32 @@ export default function KinemaVideoPlayer({
                   </button>
                 ))}
               </div>
-              {hasAudioChoices && (
-                <>
-                  <div className={menuHeader}>Audio</div>
-                  {audioTracks.map((track, index) => (
-                    <button
-                      key={`${track.label}-${index}`}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={audioTrackIndex === index}
-                      onClick={() => chooseAudio(index)}
-                      className={menuItem(audioTrackIndex === index)}
-                    >
-                      <span>{track.label}</span>
-                      {audioTrackIndex === index && (
-                        <CheckIcon className="h-4 w-4 text-[#60a5fa]" />
-                      )}
-                    </button>
-                  ))}
-                </>
-              )}
+              <div className={menuHeader}>Audio</div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setOpenMenu("audio")}
+                className={menuItem(false)}
+              >
+                <span className="min-w-0 truncate">{currentAudioLabel}</span>
+                <span className="flex shrink-0 items-center gap-1.5 text-[10px] uppercase tracking-wide text-white/50">
+                  {currentAudioCode}
+                  <ChevronRightIcon className="h-4 w-4" />
+                </span>
+              </button>
+              <div className={menuHeader}>Offline</div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setOpenMenu("download")}
+                className={menuItem(false)}
+              >
+                <span>Download video</span>
+                <span className="flex shrink-0 items-center gap-2 text-[10px] uppercase tracking-wide text-white/50">
+                  MP4
+                  <ChevronRightIcon className="h-4 w-4" />
+                </span>
+              </button>
               {pipSupported && (
                 <>
                   <div className={menuHeader}>Window</div>

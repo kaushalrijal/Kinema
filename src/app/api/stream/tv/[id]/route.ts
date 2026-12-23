@@ -10,6 +10,7 @@ export async function GET(
   const season = request.nextUrl.searchParams.get("season") || "1";
   const episode = request.nextUrl.searchParams.get("episode") || "1";
   const refresh = request.nextUrl.searchParams.get("refresh") === "1";
+  const audio = request.nextUrl.searchParams.get("audio") || undefined;
   const exclude = (request.nextUrl.searchParams.get("exclude") || "")
     .split(",")
     .map((value) => value.trim())
@@ -19,6 +20,7 @@ export async function GET(
     const stream = await resolveTvStream(params.id, season, episode, {
       refresh,
       exclude,
+      audio,
     });
     const payload = materializeStream(stream, request.nextUrl.origin);
 

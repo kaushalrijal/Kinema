@@ -19,12 +19,14 @@ export type ProxyProvider =
   | "watchout"
   | "yastream"
   | "meowtv"
+  | "castle"
   | "subtitle";
 
 export const PROXY_PROVIDERS: ProxyProvider[] = [
   "watchout",
   "yastream",
   "meowtv",
+  "castle",
   "subtitle",
 ];
 
@@ -46,6 +48,12 @@ export const PROXY_HEADERS: Record<ProxyProvider, Record<string, string>> = {
     Referer: "https://meowtv.ru/",
     Accept: "*/*",
   },
+  castle: {
+    "User-Agent": BROWSER_USER_AGENT,
+    Origin: "https://api.hlowb.com",
+    Referer: "https://api.hlowb.com/",
+    Accept: "*/*",
+  },
   subtitle: {
     "User-Agent": BROWSER_USER_AGENT,
     Accept: "text/vtt, text/plain, */*",
@@ -55,10 +63,14 @@ export const PROXY_HEADERS: Record<ProxyProvider, Record<string, string>> = {
 const PROXY_SECRET =
   process.env.STREAM_PROXY_SECRET || "kinema-stream-proxy-v1";
 
-function signature(provider: ProxyProvider, targetUrl: string) {
+function signature(
+  provider: ProxyProvider,
+  targetUrl: string,
+  referer = ""
+) {
   return crypto
     .createHmac("sha256", PROXY_SECRET)
-    .update(`${provider}\n${targetUrl}`)
+    .update(`${provider}\n${targetUrl}\n${referer}`)
     .digest("hex")
     .slice(0, 32);
 }
@@ -66,11 +78,12 @@ function signature(provider: ProxyProvider, targetUrl: string) {
 export function verifyProxySignature(
   provider: string,
   targetUrl: string,
-  sig: string
+  sig: string,
+  referer = ""
 ) {
   if (!PROXY_PROVIDERS.includes(provider as ProxyProvider)) return false;
   if (!targetUrl || !sig) return false;
-  const expected = signature(provider as ProxyProvider, targetUrl);
+  const expected = signature(provider as ProxyProvider, targetUrl, referer);
   const a = Buffer.from(expected);
   const b = Buffer.from(sig);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -78,17 +91,27 @@ export function verifyProxySignature(
 
 export function signProxyPath(
   provider: ProxyProvider,
-  targetUrl: string
+  targetUrl: string,
+  referer = ""
 ): string {
-  const sig = signature(provider, targetUrl);
+  const sig = signature(provider, targetUrl, referer);
+  const ref = referer ? `&ref=${encodeURIComponent(referer)}` : "";
   return `/api/stream/proxy?p=${provider}&url=${encodeURIComponent(
     targetUrl
-  )}&sig=${sig}`;
+  )}${ref}&sig=${sig}`;
 }
 
 /** Absolute (placeholder-origin) proxy URL — safe to put inside a Blob playlist. */
-export function signProxyUrl(provider: ProxyProvider, targetUrl: string) {
-  return `${PROXY_ORIGIN_PLACEHOLDER}${signProxyPath(provider, targetUrl)}`;
+export function signProxyUrl(
+  provider: ProxyProvider,
+  targetUrl: string,
+  referer = ""
+) {
+  return `${PROXY_ORIGIN_PLACEHOLDER}${signProxyPath(
+    provider,
+    targetUrl,
+    referer
+  )}`;
 }
 
 export function resolveAbsoluteUrl(uri: string, baseUrl: string) {
@@ -107,13 +130,14 @@ export function rewritePlaylistThroughProxy(
   playlist: string,
   baseUrl: string,
   provider: ProxyProvider,
-  absolute = false
+  absolute = false,
+  referer = ""
 ): string {
   const proxify = (uri: string) => {
     const absoluteUri = resolveAbsoluteUrl(uri, baseUrl);
     return absolute
-      ? signProxyUrl(provider, absoluteUri)
-      : signProxyPath(provider, absoluteUri);
+      ? signProxyUrl(provider, absoluteUri, referer)
+      : signProxyPath(provider, absoluteUri, referer);
   };
 
   return playlist
