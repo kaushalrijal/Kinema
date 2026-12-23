@@ -4,37 +4,47 @@ import HorizontalCardCarousel from "@/components/carousel/HorizontalCardCarousel
 import { getTrendingMovies, getTrendingSeries } from "@/utils/request";
 
 export default async function Home() {
-  const trendingMovies = await getTrendingMovies();
-  const trendingSeries = await getTrendingSeries();
+  let trendingMovies: any[] = [];
+  let trendingSeries: any[] = [];
 
-  // Combine trending movies and series, marking their type
-  const popularNowItems = [
-    ...(trendingMovies || []).map(item => ({ ...item, media_type: 'movie' })),
-    ...(trendingSeries || []).map(item => ({ ...item, media_type: 'series' })),
-  ];
+  try {
+    [trendingMovies, trendingSeries] = await Promise.all([
+      getTrendingMovies(),
+      getTrendingSeries(),
+    ]);
+  } catch (error) {
+    console.error("Error fetching trending content:", error);
+  }
 
-  // Optionally shuffle the combined list for more variety
-  for (let i = popularNowItems.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [popularNowItems[i], popularNowItems[j]] = [popularNowItems[j], popularNowItems[i]];
+  // Interleave instead of shuffling: a stable order for every visitor, so the
+  // row doesn't reshuffle between renders.
+  const movies = (trendingMovies || []).map((item) => ({
+    ...item,
+    media_type: "movie",
+  }));
+  const series = (trendingSeries || []).map((item) => ({
+    ...item,
+    media_type: "series",
+  }));
+
+  const popularNowItems: any[] = [];
+  for (let i = 0; i < Math.max(movies.length, series.length); i++) {
+    if (movies[i]) popularNowItems.push(movies[i]);
+    if (series[i]) popularNowItems.push(series[i]);
   }
 
   return (
-    <div className="space-y-16 py-8">
-      {/* Hero Section (Featured Content) */}
-      <section className="container">
-        <Hero />
-      </section>
+    <div className="space-y-14 pb-4">
+      {/* Full-bleed: the strip runs edge to edge, rails included. */}
+      <Hero />
 
-      {/* Popular Now Section (Combined Trending Movies and Series) */}
       {popularNowItems.length > 0 && (
         <section className="container">
-          <HorizontalCardCarousel title="Popular Now" items={popularNowItems} />
+          <HorizontalCardCarousel title="Popular now" items={popularNowItems} />
         </section>
       )}
 
-      {/* Main Content */}
-      <section className="container space-y-12">
+      <section className="container">
         <CardGrid />
       </section>
     </div>

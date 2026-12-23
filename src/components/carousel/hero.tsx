@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { getTrendingMovies } from "@/utils/request";
 import HeroSkeleton from "./HeroSkeleton";
+import { PlayGlyph } from "@/components/ui/PlayButton";
 
 export default function Hero() {
   const [featured, setFeatured] = useState<any>(null);
@@ -14,7 +15,7 @@ export default function Hero() {
       const movies = await getTrendingMovies();
       if (movies && movies.length > 0) {
         const randomIndex = Math.floor(Math.random() * movies.length);
-        setFeatured(movies[randomIndex]); // Get a random trending movie
+        setFeatured(movies[randomIndex]);
       }
     };
     fetchFeatured();
@@ -22,57 +23,67 @@ export default function Hero() {
 
   if (!featured) return <HeroSkeleton />;
 
+  const year = featured.release_date
+    ? new Date(featured.release_date).getFullYear()
+    : null;
+  const rating =
+    typeof featured.vote_average === "number" && featured.vote_average > 0
+      ? featured.vote_average.toFixed(1)
+      : null;
+
   return (
-    <div className="relative w-full h-[60vh] md:aspect-[21/9] rounded-2xl overflow-hidden group">
-      {/* Background Image */}
-      <Image
-        src={`https://image.tmdb.org/t/p/original${featured.backdrop_path}`}
-        alt={featured.title}
-        fill
-        className="object-cover transition-transform duration-700 group-hover:scale-105"
-        priority
-        unoptimized
-      />
+    <section className="relative w-full">
+      {/* The still: full-bleed and bright. No scrim — artwork does the talking. */}
+      {/* (The navbar's sprocket rail already draws the strip's top edge.) */}
+      <div className="relative h-[clamp(240px,40vh,400px)] w-full overflow-hidden bg-ink md:h-[clamp(380px,56vh,580px)]">
+        {featured.backdrop_path && (
+          <Image
+            src={`https://image.tmdb.org/t/p/original${featured.backdrop_path}`}
+            alt=""
+            fill
+            className="object-cover object-center"
+            priority
+            unoptimized
+          />
+        )}
+      </div>
 
-      {/* Gradient Overlay */}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent" />
-
-      {/* Content */}
-      <div className="absolute bottom-0 left-0 right-0 p-4 sm:p-6 md:p-8 lg:p-12">
-        <div className="max-w-3xl space-y-4">
-          <h1 className="text-4xl md:text-6xl font-bold text-white">
+      {/* Caption cell: sits below the still on small screens, pulled up over
+          its bottom-left corner on desktop. Solid ground, so the type never
+          competes with the artwork behind it. */}
+      <div className="container relative z-10 md:-mt-24 lg:-mt-32">
+        <div className="max-w-2xl rounded-[2px] border-2 border-ink bg-cell p-5 md:p-7">
+          <h1 className="font-display text-[clamp(1.6rem,3.4vw,2.75rem)] uppercase leading-[0.95] tracking-[-0.01em] text-balance text-ink">
             {featured.title}
           </h1>
-          
-          {/* Metadata Pills */}
-          <div className="flex items-center flex-wrap gap-2">
-            <span className="px-3 py-1 rounded-full bg-lightprimary dark:bg-darkprimary text-white text-xs font-semibold">MOVIE</span>
-            <span className="px-3 py-1 rounded-full border border-white text-white text-xs">{new Date(featured.release_date).getFullYear()}</span>
-            {featured.spoken_languages && featured.spoken_languages.length > 0 && (
-              <span className="px-3 py-1 rounded-full border border-white text-white text-xs">{featured.spoken_languages[0].english_name}</span>
-            )}
-            <span className="px-3 py-1 rounded-full border border-white text-white text-xs">{featured.vote_average.toFixed(1)} Rating</span>
+
+          {/* Meta: what it is, when it came out, how it rated */}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="badge">Movie</span>
+            {year && <span className="badge">{year}</span>}
+            {rating && <span className="badge">★ {rating}</span>}
           </div>
 
-          {/* Overview */}
-          <p className="text-lg md:text-xl text-gray-200 line-clamp-3">
-            {featured.overview}
-          </p>
+          {featured.overview && (
+            <p className="mt-3 line-clamp-3 max-w-[65ch] text-sm leading-relaxed text-ink-2 md:text-base">
+              {featured.overview}
+            </p>
+          )}
 
-          {/* Action Buttons */}
-          <div className="flex gap-4 mt-6">
+          <div className="mt-5">
             <Link
               href={`/watch/movie/${featured.id}`}
-              className="inline-flex items-center gap-2 px-6 py-3 bg-lightprimary dark:bg-darkprimary hover:bg-blue-700 dark:hover:bg-[#d97c13] text-white rounded-lg transition-colors duration-200"
+              className="btn-primary"
             >
-              <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-              </svg>
-              Watch Now
+              <PlayGlyph className="h-5 w-5" />
+              Watch now
             </Link>
           </div>
         </div>
       </div>
-    </div>
+
+      {/* Bottom sprocket rail — the frame closes. */}
+      <div className="rail mt-6 md:mt-8" aria-hidden="true" />
+    </section>
   );
 }

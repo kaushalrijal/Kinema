@@ -1,21 +1,19 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { CloseSharp } from "@mui/icons-material";
-import { HamburgerMenuIcon } from "@radix-ui/react-icons";
-import { useRouter } from "next/navigation";
-import { SearchIcon } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { Menu, Search, X } from "lucide-react";
 import Recomm from "@/components/carousel/searchRecoms";
 import { getSearch } from "@/utils/request";
 import Theme from "@/components/ui/theme/Theme";
+import Logo from "@/components/ui/Logo";
 
 const navLinks = [
-  { key: "1", path: "/", name: "Home" },
-  { key: "2", path: "/movies", name: "Movies" },
-  { key: "3", path: "/shows", name: "Shows" },
-  { key: "4", path: "/about", name: "About" },
+  { path: "/", name: "Home" },
+  { path: "/movies", name: "Movies" },
+  { path: "/shows", name: "Shows" },
+  { path: "/about", name: "About" },
 ];
 
 const Navbar = () => {
@@ -25,6 +23,12 @@ const Navbar = () => {
   const [isSearching, setIsSearching] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // The menu follows the route: navigating from it closes it.
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     const fetchSearchResults = async () => {
@@ -37,15 +41,15 @@ const Navbar = () => {
         setIsSearching(true);
         const result = await getSearch(search);
         if (result) {
-          const filteredResult = result.filter((x) => {
-            return x.media_type === "movie" || x.media_type === "tv";
-          });
+          const filteredResult = result.filter(
+            (x) => x.media_type === "movie" || x.media_type === "tv"
+          );
           setRecommendations(filteredResult);
         } else {
           setRecommendations([]);
         }
       } catch (error) {
-        console.error('Search error:', error);
+        console.error("Search error:", error);
         setRecommendations([]);
       } finally {
         setIsSearching(false);
@@ -56,54 +60,64 @@ const Navbar = () => {
     return () => clearTimeout(debounceTimer);
   }, [search]);
 
+  // Dismiss the suggestions with Escape, without clearing what was typed.
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") setRecommendations([]);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (search.length > 0) {
-      router.push(`/search?query=${search}`);
+    const query = search.trim();
+    if (query) {
+      router.push(`/search?query=${encodeURIComponent(query)}`);
       setSearch("");
+      setRecommendations([]);
     }
   };
 
   return (
-    <nav className="sticky top-0 z-50 w-full bg-white dark:bg-darkbg shadow-md dark:shadow-[#212121]">
-      <div className="container mx-auto px-4">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between py-4">
-          {/* Logo and Mobile Menu Button */}
+    <nav className="sticky top-0 z-50 w-full bg-paper/95 backdrop-blur-md">
+      <div className="container">
+        <div className="flex flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between md:gap-6 md:py-3.5">
+          {/* Logo and mobile menu button */}
           <div className="flex items-center justify-between">
-            <Link href="/" className="flex items-center space-x-2">
-              <span className="text-2xl font-bold bg-gradient-to-r from-lightprimary to-darkprimary bg-clip-text text-transparent">
-                KINEMA
-              </span>
+            <Link
+              href="/"
+              aria-label="Kinema — home"
+              className="rounded-[2px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+            >
+              <Logo className="h-7 w-[151px] sm:h-8 sm:w-[171px]" />
+              <span className="sr-only">Kinema</span>
             </Link>
             <button
-              className="md:hidden p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+              type="button"
+              className="rounded-[2px] border-2 border-ink p-1.5 text-ink transition-colors hover:bg-ink hover:text-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper md:hidden"
               onClick={() => setOpen(!isOpen)}
+              aria-expanded={isOpen}
+              aria-controls="site-menu"
+              aria-label={isOpen ? "Close menu" : "Open menu"}
             >
-              {isOpen ? (
-                <CloseSharp className="h-6 w-6 text-gray-600 dark:text-gray-300" />
-              ) : (
-                <HamburgerMenuIcon className="h-6 w-6 text-gray-600 dark:text-gray-300" />
-              )}
+              {isOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
 
-          {/* Navigation Links */}
+          {/* Navigation links: active = an inverted cell, the mark's letter frame */}
           <div
-            className={`${
-              isOpen ? "block" : "hidden"
-            } md:block transition-all duration-300 ease-in-out`}
+            id="site-menu"
+            className={`${isOpen ? "block" : "hidden"} md:block`}
           >
-            <ul className="flex flex-col md:flex-row md:items-center md:space-x-2 space-y-2 md:space-y-0 mt-4 md:mt-0">
+            <ul className="flex flex-col gap-1 md:flex-row md:items-center md:gap-1.5">
               {navLinks.map((navItem) => {
                 const isActive = pathname === navItem.path;
                 return (
-                  <li key={navItem.key}>
+                  <li key={navItem.path}>
                     <Link
                       href={navItem.path}
-                      className={`block px-1.5 md:px-2 py-1 md:py-0.5 rounded-lg transition-colors font-medium ${
+                      aria-current={isActive ? "page" : undefined}
+                      className={`block rounded-[2px] border-2 px-3 py-1.5 text-[13px] font-bold uppercase tracking-[0.08em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
                         isActive
-                          ? "bg-lightprimary dark:bg-darkprimary text-white"
-                          : "text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800"
+                          ? "border-ink bg-ink text-paper"
+                          : "border-transparent text-ink hover:border-ink"
                       }`}
                     >
                       {navItem.name}
@@ -114,38 +128,78 @@ const Navbar = () => {
             </ul>
           </div>
 
-          {/* Search and Theme */}
+          {/* Search and theme */}
           <div
-            className={`${
-              isOpen ? "block" : "hidden"
-            } md:block mt-4 md:mt-0`}
+            className={`${isOpen ? "block" : "hidden"} md:block`}
+            onKeyDown={handleKeyDown}
           >
-            <form onSubmit={handleSubmit} className="flex items-center space-x-2">
+            <form
+              onSubmit={handleSubmit}
+              role="search"
+              aria-label="Site search"
+              className="flex items-center gap-2"
+            >
               <div className="relative w-full md:w-64">
                 <input
-                  type="search"
-                  className="w-full px-4 py-2 text-sm rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-lightprimary dark:focus:ring-darkprimary transition-colors"
-                  placeholder="Search movies or series..."
+                  // type="text" (not "search") so Escape can close the
+                  // suggestions without the browser also wiping the query.
+                  type="text"
+                  role="searchbox"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  aria-label="Search movies and shows"
+                  className="field py-1.5 pl-3 pr-9"
+                  placeholder="Search movies or shows…"
+                  value={search}
                   onChange={(e) => setSearch(e.target.value)}
+                  ref={inputRef}
                   required
                 />
-                {recommendations.length > 0 && (
-                  <div className="absolute top-full left-0 right-0 mt-1 bg-white dark:bg-darkbg shadow-md rounded-lg">
-                    <Recomm results={recommendations.slice(0, 5)} setSearch={setSearch} />
+                {search !== "" && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => {
+                      setSearch("");
+                      inputRef.current?.focus();
+                    }}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-[2px] p-1 text-ink-2 transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+                {search.trim() !== "" && (isSearching || recommendations.length > 0) && (
+                  <div
+                    className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-[2px] border-2 border-ink bg-cell"
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
+                    {isSearching && recommendations.length === 0 ? (
+                      <p className="px-4 py-3 text-sm text-ink-2">
+                        Searching…
+                      </p>
+                    ) : (
+                      <Recomm
+                        results={recommendations.slice(0, 5)}
+                        setSearch={setSearch}
+                      />
+                    )}
                   </div>
                 )}
               </div>
               <button
                 type="submit"
-                className="p-2 rounded-lg bg-lightprimary dark:bg-darkprimary text-white hover:bg-opacity-90 transition-colors"
+                aria-label="Search"
+                className="rounded-[2px] border-2 border-accent bg-accent p-2 text-on-accent transition-colors hover:bg-accent-strong hover:border-accent-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
               >
-                <SearchIcon className="h-5 w-5" />
+                <Search className="h-5 w-5" aria-hidden="true" />
               </button>
               <Theme />
             </form>
           </div>
         </div>
       </div>
+      {/* The nav's bottom edge is the page's top sprocket rail. */}
+      <div className="rail-thin" aria-hidden="true" />
     </nav>
   );
 };

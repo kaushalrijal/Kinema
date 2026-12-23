@@ -1,39 +1,32 @@
 import React from "react";
 
+/** Mirrors the real hero: rails, still, caption cell — so nothing jumps. */
 const HeroSkeleton = () => {
   return (
-    <div className="relative w-full h-[60vh] md:aspect-[21/9] rounded-2xl overflow-hidden animate-pulse bg-gray-300 dark:bg-gray-800">
-      {/* Placeholder for background image/overlay */}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/30 to-transparent" />
+    <section className="relative w-full animate-pulse" aria-hidden="true">
+      <div className="h-[clamp(240px,40vh,400px)] w-full bg-ink/10 md:h-[clamp(380px,56vh,580px)]" />
 
-      {/* Placeholder for Content */}
-      <div className="absolute bottom-0 left-0 right-0 p-4 sm:p-6 md:p-8 lg:p-12">
-        <div className="max-w-3xl space-y-4">
-          {/* Placeholder for Title */}
-          <div className="h-10 md:h-14 bg-gray-400 dark:bg-gray-700 rounded w-3/4" />
-          
-          {/* Placeholder for Metadata Pills */}
-          <div className="flex items-center flex-wrap gap-2">
-            <div className="h-6 w-20 bg-gray-400 dark:bg-gray-700 rounded-full" />
-            <div className="h-6 w-16 bg-gray-400 dark:bg-gray-700 rounded-full" />
-            <div className="h-6 w-24 bg-gray-400 dark:bg-gray-700 rounded-full" />
+      <div className="container relative z-10 md:-mt-24 lg:-mt-32">
+        <div className="max-w-2xl space-y-4 rounded-[2px] border-2 border-ink bg-cell p-5 md:p-7">
+          <div className="h-3 w-28 bg-ink/20" />
+          <div className="h-9 w-3/4 bg-ink/20" />
+          <div className="flex gap-2">
+            <div className="h-6 w-16 bg-ink/20" />
+            <div className="h-6 w-14 bg-ink/20" />
+            <div className="h-6 w-16 bg-ink/20" />
           </div>
-
-          {/* Placeholder for Overview */}
           <div className="space-y-2">
-            <div className="h-4 bg-gray-400 dark:bg-gray-700 rounded w-full" />
-            <div className="h-4 bg-gray-400 dark:bg-gray-700 rounded w-5/6" />
-            <div className="h-4 bg-gray-400 dark:bg-gray-700 rounded w-4/6" />
+            <div className="h-3.5 w-full bg-ink/15" />
+            <div className="h-3.5 w-5/6 bg-ink/15" />
+            <div className="h-3.5 w-4/6 bg-ink/15" />
           </div>
-
-          {/* Placeholder for Button */}
-          <div className="mt-6">
-            <div className="h-10 w-36 bg-gray-400 dark:bg-gray-700 rounded-lg" />
-          </div>
+          <div className="h-10 w-36 bg-ink/20" />
         </div>
       </div>
-    </div>
+
+      <div className="rail mt-6 md:mt-8" />
+    </section>
   );
 };
 
-export default HeroSkeleton; 
+export default HeroSkeleton;

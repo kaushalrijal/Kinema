@@ -125,18 +125,78 @@ export const discoverMovies = async () => {
   return data.results;
 };
 
-export const getAddedMovies = async () => {
-  const res = await fetch("https://vidsrc.xyz/movies/latest/page-1.json");
+export interface PaginatedResult<T> {
+  results: T[];
+  page: number;
+  totalPages: number;
+}
+
+const LATEST_REVALIDATE_SECONDS = 1800;
+const MAX_TMDB_PAGE = 500;
+
+async function fetchLatestMedia<T>(
+  mediaType: "movie" | "tv",
+  page: number
+): Promise<PaginatedResult<T>> {
+  const safePage = Math.min(Math.max(Math.floor(page) || 1, 1), MAX_TMDB_PAGE);
+  const dateField =
+    mediaType === "movie" ? "primary_release_date" : "first_air_date";
+  const today = new Date().toISOString().slice(0, 10);
+  const params = new URLSearchParams({
+    api_key: API_KEY || "",
+    language: "en-US",
+    page: String(safePage),
+    sort_by: `${dateField}.desc`,
+    [`${dateField}.lte`]: today,
+    "vote_count.gte": "15",
+    include_adult: "false",
+  });
+
+  const res = await fetch(`${BASE_URL}/discover/${mediaType}?${params}`, {
+    next: { revalidate: LATEST_REVALIDATE_SECONDS },
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP error! status: ${res.status}`);
+  }
   const data = await res.json();
-  return data.result;
+  const results: T[] = Array.isArray(data?.results) ? data.results : [];
+  const totalPages = Math.min(
+    Math.max(Number(data?.total_pages) || 1, 1),
+    MAX_TMDB_PAGE
+  );
+  return {
+    results,
+    page: Number(data?.page) || safePage,
+    totalPages,
+  };
+}
+
+/** Newest movie releases first (paginated, no future releases). */
+export const getLatestMovies = (page = 1) =>
+  fetchLatestMedia<Movie>("movie", page);
+
+/** Newest show premieres first (paginated, no future premieres). */
+export const getLatestShows = (page = 1) =>
+  fetchLatestMedia<Show>("tv", page);
+
+export const getPopularMovies = async (): Promise<Movie[]> => {
+  const res = await fetch(
+    `${BASE_URL}/movie/popular?language=en-US&page=1&api_key=${API_KEY}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+  const data = await res.json();
+  return Array.isArray(data.results) ? data.results : [];
 };
 
-export const getAddedSeries = async () => {
-  const res = await fetch("https://vidsrc.xyz/tvshows/latest/page-15.json", {
-    cache: "no-store",
-  });
+export const getPopularSeries = async (): Promise<Show[]> => {
+  const res = await fetch(
+    `${BASE_URL}/tv/popular?language=en-US&page=1&api_key=${API_KEY}`,
+    { cache: "no-store" }
+  );
+  if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
   const data = await res.json();
-  return data.result;
+  return Array.isArray(data.results) ? data.results : [];
 };
 
 export const searchMulti = async (query: string): Promise<ApiResponse<SearchResult>> => {

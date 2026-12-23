@@ -6,86 +6,117 @@ import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   title: "About - Kinema",
-  description: "About Kinema TV",
+  description: "What Kinema is, who builds it, and how to get in touch.",
 };
 
 export default function AboutPage() {
   return (
-    <div className="container py-16 min-h-screen space-y-16">
+    <div className="container min-h-screen space-y-16 py-12">
       {/* About Kinema */}
-      <section className="w-full space-y-6">
-        <h1 className="section-title text-center">About Kinema</h1>
-        <div>
-          <p className="text-lg text-gray-900 dark:text-darktext text-justify">
-            Welcome to <span className="font-bold text-lightprimary dark:text-darkprimary">Kinema</span>! Step into a cinematic wonderland where the magic of movies unfolds. Immerse yourself in a vast collection ranging from timeless classics to the latest blockbuster hits, all available in a spectrum of qualities to suit your preferences. Subtitles in numerous languages ensure everyone can connect with rich narratives. Our user-friendly platform is designed for seamless navigation, making the exploration of hidden gems a delightful experience. Kinema is not merely a destination; it's a vibrant community where movie enthusiasts converge. Share your favorite recommendations, engage in lively discussions, and discover new films that resonate with your taste. Join us in celebrating the diverse and enchanting world of cinema – your ticket to the magic of film awaits at Kinema!
+      <section className="space-y-6">
+        <h1 className="page-title">About Kinema</h1>
+        <div className="max-w-[65ch] space-y-4 text-base leading-relaxed text-ink-2 sm:text-lg">
+          <p>
+            Kinema is a free catalogue of films and shows — classics to new
+            releases, in a range of qualities and subtitle languages.
+          </p>
+          <p>
+            Search a title, narrow it by genre, country or language, and start
+            watching. Everything is one click from the home page.
           </p>
         </div>
       </section>
 
       {/* About the Creator & Contact */}
-      <section className="grid grid-cols-1 md:grid-cols-2 gap-12">
+      <section className="grid grid-cols-1 gap-8 md:grid-cols-2 md:items-start">
         {/* About the Creator */}
-        <div className="rounded-xl border border-gray-200 dark:border-darkborder bg-white dark:bg-darkbg p-8 flex flex-col space-y-6 shadow-sm">
-          <h2 className="text-2xl font-semibold mb-2 text-textprimary dark:text-darktext text-center">About the Creator</h2>
-          <Link href="https://kaushalrijal.com.np" target="_blank" className="flex items-center gap-4 group text-left">
+        <div className="flex flex-col space-y-6 rounded-[2px] border-2 border-ink bg-cell p-6 md:p-8">
+          <h2 className="font-display text-lg uppercase leading-tight tracking-[-0.01em] text-ink">
+            About the creator
+          </h2>
+          <Link
+            href="https://kaushalrijal.com.np"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group flex items-center gap-4 rounded-[2px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+          >
             <Image
               src="/profile.png"
-              alt="Profile pic of the creator of this site"
+              alt=""
               height={64}
               width={64}
-              className="rounded-full border-2 border-lightprimary dark:border-darkprimary group-hover:scale-105 transition-transform"
+              className="rounded-[2px] border-2 border-ink"
               unoptimized
             />
-            <div className="text-left">
-              <h3 className="text-xl font-medium text-gray-900 dark:text-darktext">Kaushal Rijal</h3>
-              <p className="text-md text-gray-500 dark:text-gray-400">Founder, Kinema</p>
+            <div>
+              <h3 className="text-base font-bold text-ink group-hover:underline decoration-2 underline-offset-2">
+                Kaushal Rijal
+              </h3>
+              <p className="text-sm text-ink-2">Creator, Kinema</p>
             </div>
           </Link>
-          <p className="text-base text-gray-900 dark:text-darktext text-justify">
-            I created this movie streaming site to learn Next.js and put my newfound skills to the test. As a self-taught learner, I've tried watching tutorials, but it wasn't until I built a real project that things clicked. This site is the result of that effort. If you're interested in contributing to the project or have suggestions for improvements, I'd love to hear from you! Please don't ask me to add any movies. Reach out to me to collaborate, report bugs, or offer feedback. I'm open to input and excited to see where this project takes us. Let's make it better together!
+          <p className="max-w-[65ch] text-sm leading-relaxed text-ink-2">
+            I created this movie streaming site to learn Next.js and put my
+            newfound skills to the test. As a self-taught learner, I&rsquo;ve
+            tried watching tutorials, but it wasn&rsquo;t until I built a real
+            project that things clicked. This site is the result of that
+            effort. If you&rsquo;re interested in contributing to the project
+            or have suggestions for improvements, I&rsquo;d love to hear from
+            you! Please don&rsquo;t ask me to add any movies. Reach out to me
+            to collaborate, report bugs, or offer feedback. I&rsquo;m open to
+            input and excited to see where this project takes us. Let&rsquo;s
+            make it better together!
           </p>
         </div>
-        {/* Contact Form */}
-        <div className="rounded-xl border border-gray-200 dark:border-darkborder bg-white dark:bg-darkbg p-8 shadow-sm">
-          <h2 className="text-2xl font-semibold mb-6 text-textprimary dark:text-darktext text-center">Get in Touch</h2>
+
+        {/* Contact Form — behavior untouched, per the owner's instruction. */}
+        <div className="rounded-[2px] border-2 border-ink bg-cell p-6 md:p-8">
+          <h2 className="mb-6 font-display text-lg uppercase leading-tight tracking-[-0.01em] text-ink">
+            Get in touch
+          </h2>
           <form className="space-y-4">
-            <label className="block text-left">
-              <span className="text-md text-gray-900 dark:text-darktext">Name</span>
+            <label className="block">
+              <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-2">
+                Name
+              </span>
               <input
-                className="p-2 mt-1 block w-full rounded-md bg-secondary dark:bg-darkbgSecondary border-transparent focus:border-lightprimary dark:focus:border-darkprimary focus:bg-white focus:ring-0 text-gray-900 dark:text-darktext"
+                className="field mt-1"
                 placeholder="Your name"
                 type="text"
               />
             </label>
-            <label className="block text-left">
-              <span className="text-md text-gray-900 dark:text-darktext">Subject</span>
+            <label className="block">
+              <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-2">
+                Subject
+              </span>
               <input
-                className="p-2 mt-1 block w-full rounded-md bg-secondary dark:bg-darkbgSecondary border-transparent focus:border-lightprimary dark:focus:border-darkprimary focus:bg-white focus:ring-0 text-gray-900 dark:text-darktext"
-                placeholder="Subject"
+                className="field mt-1"
+                placeholder="What is this about?"
                 type="text"
               />
             </label>
-            <label className="block text-left">
-              <span className="text-md text-gray-900 dark:text-darktext">Email</span>
+            <label className="block">
+              <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-2">
+                Email
+              </span>
               <input
-                className="p-2 mt-1 block w-full rounded-md bg-secondary dark:bg-darkbgSecondary border-transparent focus:border-lightprimary dark:focus:border-darkprimary focus:bg-white focus:ring-0 text-gray-900 dark:text-darktext"
-                placeholder="Your email"
+                className="field mt-1"
+                placeholder="you@example.com"
                 type="email"
               />
             </label>
-            <label className="block text-left">
-              <span className="text-md text-gray-900 dark:text-darktext">Message</span>
+            <label className="block">
+              <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-2">
+                Message
+              </span>
               <textarea
-                className="p-2 mt-1 block w-full rounded-md bg-secondary dark:bg-darkbgSecondary border-transparent focus:border-lightprimary dark:focus:border-darkprimary focus:bg-white focus:ring-0 text-gray-900 dark:text-darktext"
+                className="field mt-1"
                 placeholder="Your message"
                 rows={4}
               />
             </label>
-            <button
-              className="w-full py-2 px-4 rounded-md text-white font-semibold bg-lightprimary dark:bg-darkprimary hover:bg-blue-700 dark:hover:bg-[#d97c13] transition-colors"
-              type="submit"
-            >
-              Submit
+            <button className="btn-primary w-full" type="submit">
+              Send message
             </button>
           </form>
         </div>

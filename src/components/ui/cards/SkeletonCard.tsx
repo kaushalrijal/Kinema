@@ -1,22 +1,14 @@
-import React from 'react';
+import React from "react";
 
-const SkeletonCard: React.FC = () => {
-  return (
-    <div className="bg-gray-200 dark:bg-gray-700 rounded-xl overflow-hidden shadow-sm h-72 animate-pulse">
-      {/* Image Placeholder */}
-      <div className="relative aspect-[2/3] w-full bg-gray-300 dark:bg-gray-600"></div>
-
-      {/* Content Placeholder */}
-      <div className="p-4 space-y-2">
-        <div className="h-4 bg-gray-300 dark:bg-gray-600 rounded w-3/4"></div>
-        <div className="h-4 bg-gray-300 dark:bg-gray-600 rounded w-1/2"></div>
-        <div className="flex items-center justify-between text-sm">
-          <div className="h-3 bg-gray-300 dark:bg-gray-600 rounded w-1/4"></div>
-          <div className="h-3 bg-gray-300 dark:bg-gray-600 rounded w-1/4"></div>
-        </div>
-      </div>
+/** Mirrors the real card's box exactly, so nothing shifts when data lands. */
+const SkeletonCard: React.FC = () => (
+  <div className="animate-pulse">
+    <div className="aspect-[2/3] w-full rounded-[2px] border-2 border-ink bg-ink/10" />
+    <div className="space-y-2 pt-2.5">
+      <div className="h-3.5 w-3/4 bg-ink/15" />
+      <div className="h-3 w-1/2 bg-ink/10" />
     </div>
-  );
-};
+  </div>
+);
 
-export default SkeletonCard; 
+export default SkeletonCard;

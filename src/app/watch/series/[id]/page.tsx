@@ -3,6 +3,7 @@ import { getSeriesDetails, getSimilarSeries } from "@/utils/request";
 
 import { Metadata } from "next";
 import Link from "next/link";
+import Notice from "@/components/ui/feedback/Notice";
 import SeriesDetailClient from "./SeriesDetailClient";
 
 // List of unavailable series (consider moving this to a config or env var)
@@ -22,7 +23,7 @@ export async function generateMetadata({
   }
 
   const series = await getSeriesDetails(Number(params.id));
-  
+
   if (!series) {
     return {
       title: "Series Not Found - Kinema",
@@ -58,39 +59,49 @@ export default async function WatchSeriesPage({ params }: { params: { id: string
 
   // Check if series is unavailable
   if (UNAVAILABLE_SERIES.includes(tmdb_id)) {
-     return (
-      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-darkbg text-gray-900 dark:text-darktext">
-        <div className="text-center p-8 max-w-lg mx-auto space-y-4">
-          <h1 className="text-3xl font-bold">Content Not Available</h1>
-          <p className="text-lg">We apologize, but this content is currently not available on our platform.</p>
-          <Link href="/" className="text-lightprimary dark:text-darkprimary hover:underline">
-            Return to Home
-          </Link>
-        </div>
+    return (
+      <div className="container flex min-h-[60vh] items-center justify-center py-16">
+        <Notice
+          title="This title isn’t available"
+          body="It was removed from the catalogue. Try browsing for something else."
+          action={
+            <Link href="/" className="btn-primary">
+              Browse popular
+            </Link>
+          }
+        />
       </div>
     );
   }
 
-  // Fetch series details and similar series in parallel
+  // Fetched independently: a failure in one must not take down the page.
   const [series, similarSeries] = await Promise.all([
-    getSeriesDetails(tmdb_id),
-    getSimilarSeries(tmdb_id)
+    getSeriesDetails(tmdb_id).catch((error) => {
+      console.error(`Error fetching series details for ID ${tmdb_id}:`, error);
+      return null;
+    }),
+    getSimilarSeries(tmdb_id).catch((error) => {
+      console.error(`Error fetching similar series for ID ${tmdb_id}:`, error);
+      return null;
+    }),
   ]);
 
   if (!series) {
-     return (
-      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-darkbg text-gray-900 dark:text-darktext">
-        <div className="text-center p-8 max-w-lg mx-auto space-y-4">
-          <h1 className="text-3xl font-bold">Error loading series details</h1>
-          <p className="text-lg">Could not fetch series details. Please try again later.</p>
-           <Link href="/" className="text-lightprimary dark:text-darkprimary hover:underline">
-            Return to Home
-          </Link>
-        </div>
+    return (
+      <div className="container flex min-h-[60vh] items-center justify-center py-16">
+        <Notice
+          title="We couldn’t load this show"
+          body="The details didn’t come through. Check your connection, then try again."
+          action={
+            <Link href={`/watch/series/${tmdb_id}`} className="btn-primary">
+              Try again
+            </Link>
+          }
+        />
       </div>
     );
   }
 
   // Render the client component with fetched data
-  return <SeriesDetailClient series={series} similarSeries={similarSeries} />;
+  return <SeriesDetailClient series={series} similarSeries={similarSeries ?? undefined} />;
 }
