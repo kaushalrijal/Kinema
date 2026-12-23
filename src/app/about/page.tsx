@@ -56,11 +56,16 @@ export default function AboutPage() {
             </div>
           </Link>
           <p className="max-w-[65ch] text-sm leading-relaxed text-ink-2">
-            I built Kinema to learn Next.js and put the lessons into practice —
-            the site is what clicked once tutorials stopped sticking.
-            Contributions and suggestions are welcome; please don&rsquo;t ask me
-            to add movies. Reach out to collaborate, report a bug, or give
-            feedback.
+            I created this movie streaming site to learn Next.js and put my
+            newfound skills to the test. As a self-taught learner, I&rsquo;ve
+            tried watching tutorials, but it wasn&rsquo;t until I built a real
+            project that things clicked. This site is the result of that
+            effort. If you&rsquo;re interested in contributing to the project
+            or have suggestions for improvements, I&rsquo;d love to hear from
+            you! Please don&rsquo;t ask me to add any movies. Reach out to me
+            to collaborate, report bugs, or offer feedback. I&rsquo;m open to
+            input and excited to see where this project takes us. Let&rsquo;s
+            make it better together!
           </p>
         </div>
 
