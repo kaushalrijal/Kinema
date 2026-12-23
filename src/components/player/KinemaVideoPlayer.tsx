@@ -421,7 +421,14 @@ export default function KinemaVideoPlayer({
   const resumePositionRef = useRef(0);
   const resumePlayRef = useRef(true);
   const audioChosenRef = useRef(false);
+  const pendingAudioSwitchRef = useRef(false);
+  const captionPrefRef = useRef<string | null>(null);
   const preferredAudioLanguageRef = useRef<string | null>(null);
+  const audioOptionsInFlightRef = useRef(false);
+  const audioOptionsLoadedRef = useRef(false);
+  const audioOptionsMeowLoadedRef = useRef(false);
+  const audioOptionsMeowRefreshRef = useRef(false);
+  const audioOptionsGenerationRef = useRef(0);
   const serverAudioTracksRef = useRef<StreamAudioTrack[]>([]);
   const rateRef = useRef(1);
   const playingRef = useRef(false);
@@ -446,6 +453,7 @@ export default function KinemaVideoPlayer({
   const [audioOptionsSearchingMore, setAudioOptionsSearchingMore] =
     useState(false);
   const [selectedAudio, setSelectedAudio] = useState<AudioOption | null>(null);
+  const [switchingAudio, setSwitchingAudio] = useState<AudioOption | null>(null);
   const [audioRequest, setAudioRequest] = useState<AudioOption | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -488,35 +496,35 @@ export default function KinemaVideoPlayer({
   );
 
   const captionOptions = useMemo<CaptionOption[]>(() => {
-    const hlsLangs = new Set(
-      hlsSubtitleTracks
-        .map((track) => normalizeLang(track.lang || track.label))
+    const externalLangs = new Set(
+      externalSubtitles
+        .map((track) => normalizeLang(track.language || track.label))
         .filter(Boolean)
     );
     const options: CaptionOption[] = [
-      ...hlsSubtitleTracks.map((track, index) => ({
-        key: `hls:${index}`,
+      ...externalSubtitles.map((track, index) => ({
+        key: `ext:${index}`,
         label: track.label,
-        lang: track.lang,
-        source: "provider" as const,
+        lang: track.language,
+        source: "external" as const,
       })),
-      ...externalSubtitles
+      ...hlsSubtitleTracks
         .map((track, index) => ({ track, index }))
         .filter(
           ({ track }) =>
-            !hlsLangs.has(normalizeLang(track.language || track.label))
+            !externalLangs.has(normalizeLang(track.lang || track.label))
         )
         .map(({ track, index }) => ({
-          key: `ext:${index}`,
+          key: `hls:${index}`,
           label: track.label,
-          lang: track.language,
-          source: "external" as const,
+          lang: track.lang,
+          source: "provider" as const,
         })),
     ];
     return options.sort(
       (a, b) =>
         a.label.localeCompare(b.label) ||
-        (a.source === b.source ? 0 : a.source === "provider" ? -1 : 1)
+        (a.source === b.source ? 0 : a.source === "external" ? -1 : 1)
     );
   }, [externalSubtitles, hlsSubtitleTracks]);
 
@@ -661,6 +669,37 @@ export default function KinemaVideoPlayer({
     }
   }, [captionKey, externalSubtitles, started]);
 
+  // Keep hls.js's selected subtitle track in sync after manifest updates and
+  // when a caption preference is restored following an audio switch.
+  useEffect(() => {
+    const hls = hlsRef.current;
+    if (!hls) return;
+    if (captionKey.startsWith("hls:")) {
+      const index = Number(captionKey.slice(4));
+      if (Number.isFinite(index)) {
+        hls.subtitleDisplay = true;
+        hls.subtitleTrack = index;
+      }
+    } else {
+      hls.subtitleTrack = -1;
+      hls.subtitleDisplay = false;
+    }
+  }, [captionKey, hlsSubtitleTracks, started]);
+
+  // Re-apply the viewer's chosen subtitle language after the stream reloads
+  // (for example when switching audio to another provider).
+  useEffect(() => {
+    if (!started) return;
+    const pref = captionPrefRef.current;
+    if (!pref) return;
+    const match = captionOptions.find(
+      (option) => normalizeLang(option.lang || option.label) === pref
+    );
+    if (match && captionKey !== match.key) {
+      setCaptionKey(match.key);
+    }
+  }, [captionOptions, captionKey, started]);
+
   /* --------------------------- playback rate --------------------------- */
 
   useEffect(() => {
@@ -700,6 +739,11 @@ export default function KinemaVideoPlayer({
     const resumePosition = resumePositionRef.current;
     const shouldAutoPlay = resumePlayRef.current;
 
+    // The previous effect (and its HLS instance) is already cleaned up here;
+    // clear the cross-provider switch guard so the replacement stream's ready
+    // event can dismiss the switching overlay.
+    pendingAudioSwitchRef.current = false;
+
     setError(null);
     setLoading(true);
     setBuffering(false);
@@ -728,11 +772,19 @@ export default function KinemaVideoPlayer({
     setHoverTime(null);
     audioChosenRef.current = false;
     if (endpointChanged) {
+      audioOptionsGenerationRef.current += 1;
+      audioOptionsInFlightRef.current = false;
+      audioOptionsLoadedRef.current = false;
+      audioOptionsMeowLoadedRef.current = false;
+      audioOptionsMeowRefreshRef.current = false;
       setAudioOptions([]);
       setAudioOptionsLoaded(false);
       setAudioOptionsLoading(false);
+      setAudioOptionsSearchingMore(false);
       setAudioRequest(null);
       setSelectedAudio(null);
+      pendingAudioSwitchRef.current = false;
+      setSwitchingAudio(null);
       setAudioQuery("");
     }
     externalTrackRefs.current.forEach((element) => {
@@ -789,7 +841,13 @@ export default function KinemaVideoPlayer({
         video!.playbackRate = rateRef.current;
 
         const markReady = () => {
-          if (!cancelled) setLoading(false);
+          if (!cancelled) {
+            setLoading(false);
+            // The previous stream can still emit its own ready event while
+            // we are prefetching a cross-provider audio switch. Keep the
+            // switching indicator up until the replacement stream is ready.
+            if (!pendingAudioSwitchRef.current) setSwitchingAudio(null);
+          }
         };
 
         const attemptPlay = () => {
@@ -1005,6 +1063,8 @@ export default function KinemaVideoPlayer({
             );
             setLoading(false);
             setBuffering(false);
+            pendingAudioSwitchRef.current = false;
+            setSwitchingAudio(null);
           });
 
           hls.attachMedia(video!);
@@ -1044,6 +1104,8 @@ export default function KinemaVideoPlayer({
           );
           setLoading(false);
           setBuffering(false);
+          pendingAudioSwitchRef.current = false;
+          setSwitchingAudio(null);
         }
       }
     }
@@ -1065,12 +1127,18 @@ export default function KinemaVideoPlayer({
   /* ----------------------------- audio options ------------------------- */
 
   const loadAudioOptions = useCallback(async () => {
-    if (!started || audioOptionsLoading || audioOptionsLoaded) return;
+    if (!started || audioOptionsInFlightRef.current) return;
+    if (audioOptionsLoadedRef.current && audioOptionsMeowLoadedRef.current)
+      return;
+    const generation = audioOptionsGenerationRef.current;
+    const isCurrent = () => generation === audioOptionsGenerationRef.current;
+    audioOptionsInFlightRef.current = true;
+    const needsMeow = !audioOptionsMeowLoadedRef.current;
     setAudioOptionsLoading(true);
-    setAudioOptionsSearchingMore(true);
+    setAudioOptionsSearchingMore(needsMeow);
     try {
       const mergeOptions = (incoming: AudioOption[]) => {
-        if (incoming.length === 0) return;
+        if (incoming.length === 0 || !isCurrent()) return;
         setAudioOptions((previous) => {
           const map = new Map(previous.map((option) => [option.id, option]));
           for (const option of incoming) map.set(option.id, option);
@@ -1080,35 +1148,61 @@ export default function KinemaVideoPlayer({
       const fastPromise = fetchAudioOptions(sourceEndpoint, {
         exclude: ["meowtv"],
       })
-        .then((options) => {
-          mergeOptions(options);
-          setAudioOptionsLoaded(true);
-          setAudioOptionsLoading(false);
+        .then((result) => {
+          mergeOptions(result.options);
+          if (isCurrent()) setAudioOptionsLoading(false);
         })
         .catch(() => {
-          setAudioOptionsLoaded(true);
-          setAudioOptionsLoading(false);
+          if (isCurrent()) setAudioOptionsLoading(false);
         });
-      const meowPromise = fetchAudioOptions(sourceEndpoint, {
-        only: "meowtv",
-      })
-        .then((options) => mergeOptions(options))
-        .catch(() => undefined)
-        .finally(() => setAudioOptionsSearchingMore(false));
+      const loadMeow = async (refresh: boolean) => {
+        const result = await fetchAudioOptions(sourceEndpoint, {
+          only: "meowtv",
+          refresh,
+        });
+        mergeOptions(result.options);
+        return result;
+      };
+      const meowPromise = needsMeow
+        ? (async () => {
+            try {
+              let result = await loadMeow(audioOptionsMeowRefreshRef.current);
+              if (!isCurrent()) return;
+              // A partial answer means one MeowTV server timed out; retry
+              // once while the menu is still open so its language appears
+              // without reopening the player.
+              if (!result.complete) {
+                await new Promise((resolve) => setTimeout(resolve, 500));
+                if (!isCurrent()) return;
+                result = await loadMeow(true);
+                if (!isCurrent()) return;
+              }
+              if (result.complete) {
+                audioOptionsMeowLoadedRef.current = true;
+                audioOptionsMeowRefreshRef.current = false;
+              } else {
+                // Retry on the next menu open, bypassing the short-lived
+                // partial-result server cache.
+                audioOptionsMeowRefreshRef.current = true;
+              }
+            } catch {
+              if (isCurrent()) audioOptionsMeowRefreshRef.current = true;
+            }
+          })()
+        : Promise.resolve();
       await Promise.all([fastPromise, meowPromise]);
     } catch {
       // Discovery is best-effort; current tracks remain usable.
     } finally {
-      setAudioOptionsLoaded(true);
-      setAudioOptionsLoading(false);
-      setAudioOptionsSearchingMore(false);
+      if (isCurrent()) {
+        audioOptionsLoadedRef.current = true;
+        setAudioOptionsLoaded(true);
+        setAudioOptionsLoading(false);
+        setAudioOptionsSearchingMore(false);
+        audioOptionsInFlightRef.current = false;
+      }
     }
-  }, [
-    started,
-    sourceEndpoint,
-    audioOptionsLoading,
-    audioOptionsLoaded,
-  ]);
+  }, [started, sourceEndpoint]);
 
   useEffect(() => {
     if (!started) return;
@@ -1266,6 +1360,7 @@ export default function KinemaVideoPlayer({
   const chooseAudio = useCallback(
     async (option: AudioOption) => {
       setOpenMenu(null);
+      if (switchingAudio) return;
       const currentPid = providerId || (provider ? provider.toLowerCase() : "");
       const wanted = normalizeLang(option.language || option.label);
 
@@ -1307,12 +1402,18 @@ export default function KinemaVideoPlayer({
         video && video.currentTime > 0
           ? video.currentTime
           : resumePositionRef.current;
-      resumePlayRef.current = video ? !video.paused : true;
-      showToast(`Loading ${option.label} audio…`);
+      const wasPlaying = video ? !video.paused : resumePlayRef.current;
+      resumePlayRef.current = wasPlaying;
+      pendingAudioSwitchRef.current = true;
+      setSwitchingAudio(option);
+      if (video && !video.paused) video.pause();
       try {
         await fetchStream(sourceEndpoint, { audio: option.id });
       } catch {
+        pendingAudioSwitchRef.current = false;
+        setSwitchingAudio(null);
         showToast(`Could not load ${option.label} audio`);
+        if (video && wasPlaying) video.play().catch(() => undefined);
         return;
       }
       setAudioRequest(option);
@@ -1324,6 +1425,7 @@ export default function KinemaVideoPlayer({
       providerId,
       selectedAudio,
       activeAudioId,
+      switchingAudio,
       sourceEndpoint,
       showToast,
     ]
@@ -1366,6 +1468,11 @@ export default function KinemaVideoPlayer({
   const chooseCaptionFromMenu = useCallback(
     (key: string) => {
       applyCaption(key);
+      const option = captionOptions.find((entry) => entry.key === key);
+      captionPrefRef.current =
+        key === "off"
+          ? null
+          : normalizeLang(option?.lang || option?.label || "") || null;
       setOpenMenu(null);
       if (key === "off") {
         showToast("Subtitles off");
@@ -1377,7 +1484,13 @@ export default function KinemaVideoPlayer({
         showToast(`Subtitles: ${externalSubtitles[index]?.label ?? "On"}`);
       }
     },
-    [applyCaption, externalSubtitles, hlsSubtitleTracks, showToast]
+    [
+      applyCaption,
+      captionOptions,
+      externalSubtitles,
+      hlsSubtitleTracks,
+      showToast,
+    ]
   );
 
   const cycleCaptions = useCallback(() => {
@@ -1393,6 +1506,11 @@ export default function KinemaVideoPlayer({
     const currentIndex = keys.indexOf(captionKey);
     const nextKey = keys[(currentIndex + 1) % keys.length];
     applyCaption(nextKey);
+    const nextOption = captionOptions.find((entry) => entry.key === nextKey);
+    captionPrefRef.current =
+      nextKey === "off"
+        ? null
+        : normalizeLang(nextOption?.lang || nextOption?.label || "") || null;
     if (nextKey === "off") {
       showToast("Subtitles off");
     } else if (nextKey.startsWith("hls:")) {
@@ -1407,6 +1525,7 @@ export default function KinemaVideoPlayer({
   }, [
     applyCaption,
     captionKey,
+    captionOptions,
     externalSubtitles,
     hlsSubtitleTracks,
     showToast,
@@ -1662,7 +1781,12 @@ export default function KinemaVideoPlayer({
     }`;
   const showBottomControls = started && !error;
   const showCenterPlay =
-    started && !error && !loading && !buffering && !playing;
+    started &&
+    !error &&
+    !loading &&
+    !buffering &&
+    !switchingAudio &&
+    !playing;
 
   return (
     <div
@@ -1840,15 +1964,17 @@ export default function KinemaVideoPlayer({
           </div>
 
           {/* Loading / buffering */}
-          {(loading || buffering) && !error && (
+          {(loading || buffering || switchingAudio) && !error && (
             <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/35">
               <div className="player-spinner" aria-hidden="true" />
               <span className="rounded-[2px] border-2 border-white/25 bg-black/80 px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.16em] text-white backdrop-blur-sm">
-                {loading
-                  ? provider
-                    ? `Loading from ${provider}…`
-                    : "Loading stream…"
-                  : "Buffering…"}
+                {switchingAudio
+                  ? `Switching to ${switchingAudio.label} audio…`
+                  : loading
+                    ? provider
+                      ? `Loading from ${provider}…`
+                      : "Loading stream…"
+                    : "Buffering…"}
               </span>
             </div>
           )}

@@ -21,7 +21,7 @@ export async function GET(
   const refresh = request.nextUrl.searchParams.get("refresh") === "1";
 
   try {
-    const options = await discoverAudioOptions(
+    const result = await discoverAudioOptions(
       mediaType,
       params.id,
       mediaType === "tv" ? season : undefined,
@@ -29,7 +29,7 @@ export async function GET(
       { only, exclude, refresh }
     );
     return NextResponse.json(
-      { options },
+      { options: result.options, complete: result.complete },
       { headers: { "Cache-Control": "no-store, max-age=0" } }
     );
   } catch (error) {

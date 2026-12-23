@@ -41,11 +41,19 @@ interface CacheEntry {
 }
 
 interface AudioOptionsCacheEntry {
-  promise: Promise<AudioOption[]>;
+  promise: Promise<AudioOptionsResult>;
   timestamp: number;
 }
 
+export interface AudioOptionsResult {
+  options: AudioOption[];
+  complete: boolean;
+}
+
 const STREAM_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
+// Server-side provider resolution is bounded; keep a slightly larger client
+// timeout so a stalled request surfaces an error instead of hanging forever.
+const CLIENT_REQUEST_TIMEOUT_MS = 60000;
 const streamClientCache = new Map<string, CacheEntry>();
 const audioOptionsCache = new Map<string, AudioOptionsCacheEntry>();
 const prefetchedMedia = new Set<string>();
@@ -181,7 +189,7 @@ export function fetchStream(
   const query = params.toString();
   const url = `${endpoint}${query ? `${endpoint.includes("?") ? "&" : "?"}${query}` : ""}`;
 
-  const promise = fetch(url, { cache: "no-store" })
+  const promise = fetchWithTimeout(url, CLIENT_REQUEST_TIMEOUT_MS)
     .then(async (response) => {
       const data = (await response.json()) as StreamResponse;
       if (!response.ok || !data.streamUrl) {
@@ -219,7 +227,7 @@ export function fetchAudioOptions(
     only?: string;
     exclude?: string[];
   }
-): Promise<AudioOption[]> {
+): Promise<AudioOptionsResult> {
   const endpoint = sourceEndpoint.replace(
     "/api/stream/",
     "/api/stream/audio/"
@@ -243,22 +251,27 @@ export function fetchAudioOptions(
   }
   if (options?.refresh) audioOptionsCache.delete(url);
 
-  const promise = fetch(url, { cache: "no-store" })
+  const promise = fetchWithTimeout(url, CLIENT_REQUEST_TIMEOUT_MS)
     .then(async (response) => {
       const data = (await response.json()) as {
         options?: AudioOption[];
+        complete?: boolean;
         error?: string;
       };
       if (!response.ok) {
         throw new Error(data.error || "Unable to load audio options");
       }
-      const result = Array.isArray(data.options) ? data.options : [];
-      // Never hold on to an empty answer: a failed provider should be retried
-      // the next time the menu opens.
-      if (result.length === 0 && audioOptionsCache.get(url)?.promise === promise) {
+      const options = Array.isArray(data.options) ? data.options : [];
+      const complete = data.complete !== false && options.length > 0;
+      // Never hold on to an empty or partial answer: a provider that timed
+      // out should be retried the next time the menu opens.
+      if (
+        (!complete || options.length === 0) &&
+        audioOptionsCache.get(url)?.promise === promise
+      ) {
         audioOptionsCache.delete(url);
       }
-      return result;
+      return { options, complete };
     })
     .catch((error) => {
       if (audioOptionsCache.get(url)?.promise === promise) {

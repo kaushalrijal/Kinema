@@ -96,9 +96,16 @@ type ResolverGlobal = typeof globalThis & {
   >;
   __kinemaAudioDiscoveryCache?: Map<
     string,
-    { value: AudioOption[]; expiresAt: number }
+    { value: AudioDiscoveryResult; expiresAt: number }
   >;
-  __kinemaAudioDiscoveryInFlight?: Map<string, Promise<AudioOption[]>>;
+  __kinemaAudioDiscoveryInFlight?: Map<
+    string,
+    Promise<AudioDiscoveryResult>
+  >;
+  __kinemaMeowStreamCache?: Map<
+    string,
+    { value: MeowStreamInfo; expiresAt: number }
+  >;
 };
 
 const resolverGlobal = globalThis as ResolverGlobal;
@@ -124,17 +131,24 @@ const audioDiscoveryCache =
   resolverGlobal.__kinemaAudioDiscoveryCache ??
   (resolverGlobal.__kinemaAudioDiscoveryCache = new Map<
     string,
-    { value: AudioOption[]; expiresAt: number }
+    { value: AudioDiscoveryResult; expiresAt: number }
   >());
 const audioDiscoveryInFlight =
   resolverGlobal.__kinemaAudioDiscoveryInFlight ??
   (resolverGlobal.__kinemaAudioDiscoveryInFlight = new Map<
     string,
-    Promise<AudioOption[]>
+    Promise<AudioDiscoveryResult>
+  >());
+const meowStreamCache =
+  resolverGlobal.__kinemaMeowStreamCache ??
+  (resolverGlobal.__kinemaMeowStreamCache = new Map<
+    string,
+    { value: MeowStreamInfo; expiresAt: number }
   >());
 
 const EXTERNAL_SUBTITLE_TTL_MS = 30 * 60 * 1000;
 const AUDIO_DISCOVERY_TTL_MS = 10 * 60 * 1000;
+const MEOW_STREAM_CACHE_TTL_MS = 60 * 1000;
 
 /* -------------------------------------------------------------------------- */
 /* Language normalization                                                      */
@@ -279,6 +293,30 @@ function slugify(value: string) {
   );
 }
 
+function normalizeTitle(value: string) {
+  return String(value || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function titleMatchesMeta(candidate: string, meta: TmdbMeta) {
+  const normalized = normalizeTitle(candidate);
+  if (!normalized) return false;
+  return meta.titles.some((title) => normalizeTitle(title) === normalized);
+}
+
+function yearFromTimestamp(value: unknown) {
+  const timestamp = Number(value);
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return undefined;
+  // Castle timestamps are epoch milliseconds (including pre-1973 films, whose
+  // values are below 1e11).
+  const year = new Date(timestamp).getUTCFullYear();
+  return Number.isFinite(year) && year > 1800 ? year : undefined;
+}
+
 function hlsOptionId(providerId: string, track: AudioTrack) {
   const norm = normalizeLanguage(track.language || track.label);
   return `${providerId}:hls:${norm.code || slugify(track.label)}`;
@@ -329,6 +367,42 @@ function timeoutSignal(timeoutMs: number) {
     signal: controller.signal,
     clear: () => clearTimeout(timeout),
   };
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
+function settleBefore<T>(promise: Promise<T>, deadline: number, fallback: T) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return Promise.resolve(fallback);
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const finish = (value: T) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(fallback), remaining);
+    promise.then(finish, () => finish(fallback));
+  });
 }
 
 async function fetchText(
@@ -693,7 +767,8 @@ async function resolveLookMovie(
     throw new Error("Could not load title metadata");
   }
 
-  let matched: any = null;
+  const exactIdMatches: any[] = [];
+  const exactTitleMatches: any[] = [];
   for (const title of meta.titles.slice(0, 4)) {
     let data: any;
     try {
@@ -716,16 +791,33 @@ async function resolveLookMovie(
       const matchesId =
         String(item.tmdb_prefix) === tmdbId ||
         String(item.tmdb_id) === tmdbId;
-      const matchesTitle =
-        typeof item.title === "string" &&
-        item.title.toLowerCase() === title.toLowerCase();
-      if (matchesId || matchesTitle) {
-        matched = item;
-        break;
+      if (matchesId) {
+        exactIdMatches.push(item);
+        continue;
       }
+      // Search by name is only a fallback for entries without a TMDB id;
+      // require an exact title and matching release year so remakes never
+      // resolve to the wrong film.
+      if (item.tmdb_prefix || item.tmdb_id) continue;
+      const candidateTitle = normalizeTitle(String(item.title || ""));
+      if (!candidateTitle || candidateTitle !== normalizeTitle(title)) continue;
+      const itemYear =
+        Number(item.year) ||
+        yearFromTimestamp(item.date) ||
+        yearFromTimestamp(item.release_date);
+      if (
+        meta.year &&
+        itemYear &&
+        Math.abs(itemYear - meta.year) > 1
+      ) {
+        continue;
+      }
+      exactTitleMatches.push(item);
     }
-    if (matched) break;
+    if (exactIdMatches.length > 0) break;
   }
+
+  const matched = exactIdMatches[0] ?? exactTitleMatches[0] ?? null;
 
   if (!matched) {
     throw new Error("LookMovie has no match for this title");
@@ -900,49 +992,141 @@ async function loadCastleContext(
     throw new Error("Castle security key unavailable");
   }
 
-  const keyword = `${meta.title}${meta.year ? ` ${meta.year}` : ""}`;
-  const searchParams = new URLSearchParams({
-    channel: CASTLE_CHANNEL,
-    clientType: CASTLE_CLIENT,
-    keyword,
-    lang: CASTLE_LANG,
-    mode: "1",
-    packageName: CASTLE_PACKAGE,
-    page: "1",
-    size: "30",
-  });
-  const search = await castleDecryptedRequest(
-    `${CASTLE_BASE}/film-api/v1.1.0/movie/searchByKeyword?${searchParams.toString()}`,
-    securityKey
-  );
-  const searchData = castleDataBlock(search);
-  const rows: any[] = Array.isArray(searchData?.rows) ? searchData.rows : [];
-  if (rows.length === 0) throw new Error("Castle found no matching title");
+  const searchQueries: string[] = [];
+  const addQuery = (value: string) => {
+    const query = value.trim();
+    if (query && !searchQueries.includes(query)) searchQueries.push(query);
+  };
+  if (meta.year) addQuery(`${meta.title} ${meta.year}`);
+  addQuery(meta.title);
+  for (const title of meta.titles.slice(1, 3)) {
+    if (meta.year) addQuery(`${title} ${meta.year}`);
+    addQuery(title);
+  }
 
-  const wanted = meta.title.toLowerCase();
-  const match =
-    rows.find((row) => {
-      const candidate = String(row?.title || row?.name || "").toLowerCase();
-      return candidate.includes(wanted) || wanted.includes(candidate);
-    }) ?? rows[0];
-  let currentMovieId = String(
-    match?.id ?? match?.redirectId ?? match?.redirectIdStr ?? ""
-  );
-  if (!currentMovieId) throw new Error("Castle movie id missing");
+  const castleTypeMatches = (row: any) => {
+    const typeName = String(row?.movieTypeName || "").toLowerCase();
+    const typeId = Number(row?.movieType);
+    if (mediaType === "movie") {
+      if (typeName) return /movie/.test(typeName) && !/tv|show|drama/.test(typeName);
+      return typeId === 2;
+    }
+    if (typeName) {
+      return /tv|show|series|drama/.test(typeName) && !/movie/.test(typeName);
+    }
+    return typeId === 1 || typeId === 4;
+  };
 
-  const detailsParams = new URLSearchParams({
-    channel: CASTLE_CHANNEL,
-    clientType: CASTLE_CLIENT,
-    lang: CASTLE_LANG,
-    movieId: currentMovieId,
-    packageName: CASTLE_PACKAGE,
-  });
-  let details = castleDataBlock(
-    await castleDecryptedRequest(
-      `${CASTLE_BASE}/film-api/v1.9.9/movie?${detailsParams.toString()}`,
-      securityKey
-    )
-  );
+  const castleYearAllowed = (year: number | undefined) => {
+    if (!meta.year || !year) return true;
+    if (mediaType === "movie") return Math.abs(year - meta.year) <= 1;
+    // Castle's publishTime is the catalogue publish date for shows, which can
+    // be several years after the original air date. Keep a generous window,
+    // but reject same-titled shows from a completely different era.
+    return year >= meta.year - 1 && year <= meta.year + 10;
+  };
+
+  const seenCandidateIds = new Set<string>();
+  const candidates: Array<{ row: any; score: number }> = [];
+  for (const keyword of searchQueries) {
+    const searchParams = new URLSearchParams({
+      channel: CASTLE_CHANNEL,
+      clientType: CASTLE_CLIENT,
+      keyword,
+      lang: CASTLE_LANG,
+      mode: "1",
+      packageName: CASTLE_PACKAGE,
+      page: "1",
+      size: "30",
+    });
+    let rows: any[] = [];
+    try {
+      const search = await castleDecryptedRequest(
+        `${CASTLE_BASE}/film-api/v1.1.0/movie/searchByKeyword?${searchParams.toString()}`,
+        securityKey
+      );
+      const searchData = castleDataBlock(search);
+      rows = Array.isArray(searchData?.rows) ? searchData.rows : [];
+    } catch {
+      rows = [];
+    }
+
+    for (const row of rows) {
+      const id = String(
+        row?.id ?? row?.redirectId ?? row?.redirectIdStr ?? ""
+      );
+      if (!id || seenCandidateIds.has(id)) continue;
+      const candidateTitle = String(row?.title || row?.name || "");
+      if (!titleMatchesMeta(candidateTitle, meta)) continue;
+      if (!castleTypeMatches(row)) continue;
+      const candidateYear = yearFromTimestamp(row?.publishTime);
+      if (!castleYearAllowed(candidateYear)) continue;
+      let score = 100;
+      if (normalizeTitle(candidateTitle) === normalizeTitle(meta.title)) {
+        score += 20;
+      }
+      if (meta.year && candidateYear) {
+        score -= Math.min(Math.abs(candidateYear - meta.year), 20);
+      }
+      candidates.push({ row, score });
+      seenCandidateIds.add(id);
+    }
+    if (candidates.length > 0) break;
+  }
+
+  if (candidates.length === 0) {
+    throw new Error("Castle found no matching title");
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  let currentMovieId = "";
+  let details: any = null;
+  for (const candidate of candidates.slice(0, 4)) {
+    const candidateId = String(
+      candidate.row?.id ??
+        candidate.row?.redirectId ??
+        candidate.row?.redirectIdStr ??
+        ""
+    );
+    if (!candidateId) continue;
+    const detailsParams = new URLSearchParams({
+      channel: CASTLE_CHANNEL,
+      clientType: CASTLE_CLIENT,
+      lang: CASTLE_LANG,
+      movieId: candidateId,
+      packageName: CASTLE_PACKAGE,
+    });
+    let candidateDetails: any;
+    try {
+      candidateDetails = castleDataBlock(
+        await castleDecryptedRequest(
+          `${CASTLE_BASE}/film-api/v1.9.9/movie?${detailsParams.toString()}`,
+          securityKey
+        )
+      );
+    } catch {
+      continue;
+    }
+    const detailTitle = String(candidateDetails?.title || "");
+    const detailOriginalTitle = String(candidateDetails?.originalTitle || "");
+    if (
+      !titleMatchesMeta(detailTitle, meta) &&
+      !titleMatchesMeta(detailOriginalTitle, meta)
+    ) {
+      continue;
+    }
+    if (!castleTypeMatches(candidateDetails)) continue;
+    if (!castleYearAllowed(yearFromTimestamp(candidateDetails?.publishTime))) {
+      continue;
+    }
+    currentMovieId = candidateId;
+    details = candidateDetails;
+    break;
+  }
+
+  if (!currentMovieId || !details) {
+    throw new Error("Castle found no matching title");
+  }
 
   if (mediaType === "tv" && season) {
     const seasons: any[] = Array.isArray(details?.seasons)
@@ -1307,6 +1491,15 @@ function extractMeowStreams(result: any): Array<{ url: string; type?: string }> 
 
 const MEOWTV_BASE = "https://api.meowtv.ru";
 const MEOWTV_SERVERS = ["english", "acme", "dcloud", "tik"];
+const MEOWTV_TICKET_TIMEOUT_MS = 5000;
+const MEOWTV_STREAM_TIMEOUT_MS = 8000;
+const MEOWTV_DECRYPT_TIMEOUT_MS = 12000;
+// Bound the time the audio menu and audio switch can wait on MeowTV's
+// external services (ticket + stream + decrypt) so a slow upstream cannot
+// leave the UI stuck in a searching/switching state.
+const MEOWTV_DISCOVERY_BUDGET_MS = 12000;
+const MEOWTV_RESOLVE_ATTEMPT_TIMEOUT_MS = 12000;
+const MEOWTV_RESOLVE_BUDGET_MS = 22000;
 const MEOWTV_HEADERS: Record<string, string> = {
   "User-Agent": BROWSER_USER_AGENT,
   Origin: "https://meowtv.ru",
@@ -1321,6 +1514,28 @@ interface MeowStreamInfo {
   referer: string;
 }
 
+async function fetchMeowTicket() {
+  const ticketResponse = await fetchJson<any>(
+    `${MEOWTV_BASE}/streams/ticket`,
+    MEOWTV_HEADERS,
+    MEOWTV_TICKET_TIMEOUT_MS,
+    { method: "POST" }
+  );
+  const ticket = ticketResponse?.ticket;
+  if (!ticket) throw new Error("MeowTV ticket unavailable");
+  return String(ticket);
+}
+
+function meowStreamCacheKey(
+  mediaType: "movie" | "tv",
+  tmdbId: string,
+  season: string | undefined,
+  episode: string | undefined,
+  server: string
+) {
+  return `${mediaType}:${tmdbId}:${season || ""}:${episode || ""}:${server}`;
+}
+
 async function fetchMeowServerStream(
   mediaType: "movie" | "tv",
   tmdbId: string,
@@ -1328,14 +1543,17 @@ async function fetchMeowServerStream(
   episode: string | undefined,
   server: string
 ): Promise<MeowStreamInfo> {
-  const ticketResponse = await fetchJson<any>(
-    `${MEOWTV_BASE}/streams/ticket`,
-    MEOWTV_HEADERS,
-    10000,
-    { method: "POST" }
+  const cacheKey = meowStreamCacheKey(
+    mediaType,
+    tmdbId,
+    season,
+    episode,
+    server
   );
-  const ticket = ticketResponse?.ticket;
-  if (!ticket) throw new Error("MeowTV ticket unavailable");
+  const cached = meowStreamCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const ticket = await fetchMeowTicket();
 
   const url =
     mediaType === "tv"
@@ -1344,7 +1562,7 @@ async function fetchMeowServerStream(
   const encryptedText = await fetchText(
     url,
     { ...MEOWTV_HEADERS, "X-Stream-Ticket": String(ticket) },
-    12000
+    MEOWTV_STREAM_TIMEOUT_MS
   );
   let encrypted: any;
   try {
@@ -1366,7 +1584,7 @@ async function fetchMeowServerStream(
   const decrypted = await fetchJson<any>(
     "https://enc-dec.app/api/dec-meowtv",
     { "Content-Type": "application/json", "User-Agent": BROWSER_USER_AGENT },
-    25000,
+    MEOWTV_DECRYPT_TIMEOUT_MS,
     { method: "POST", body: JSON.stringify({ data: encrypted }) }
   );
   if (decrypted?.status !== 200) throw new Error("MeowTV decryption failed");
@@ -1388,12 +1606,19 @@ async function fetchMeowServerStream(
       ? String(decrypted.result.language || "")
       : "";
 
-  return {
+  const info: MeowStreamInfo = {
     url: pick.url,
     isHls: /\.m3u8(\?|$)/i.test(pick.url) || pick.type === "hls",
     language,
     referer,
   };
+  // Reuse the decrypted stream for a recent audio-menu selection so opening
+  // the menu and then switching audio does not repeat ticket/decrypt calls.
+  meowStreamCache.set(cacheKey, {
+    value: info,
+    expiresAt: Date.now() + MEOW_STREAM_CACHE_TTL_MS,
+  });
+  return info;
 }
 
 async function resolveMeowTV(
@@ -1405,17 +1630,24 @@ async function resolveMeowTV(
 ): Promise<ProviderResult> {
   const servers = preferredServer ? [preferredServer] : MEOWTV_SERVERS;
   const attemptsPerServer = preferredServer ? 2 : 1;
+  const deadline = Date.now() + MEOWTV_RESOLVE_BUDGET_MS;
 
   for (const server of servers) {
     let lastError: unknown = null;
     for (let attempt = 0; attempt < attemptsPerServer; attempt += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
       try {
-        const info = await fetchMeowServerStream(
-          mediaType,
-          tmdbId,
-          season,
-          episode,
-          server
+        const info = await withTimeout(
+          fetchMeowServerStream(
+            mediaType,
+            tmdbId,
+            season,
+            episode,
+            server
+          ),
+          Math.min(MEOWTV_RESOLVE_ATTEMPT_TIMEOUT_MS, remaining),
+          "MeowTV request timed out"
         );
         const isAuto = /^auto$/i.test(info.language);
         const norm = normalizeLanguage(info.language);
@@ -1446,6 +1678,7 @@ async function resolveMeowTV(
         ? lastError
         : new Error("MeowTV audio source unavailable");
     }
+    if (Date.now() >= deadline) break;
     // Try the next MeowTV server.
   }
 
@@ -1486,16 +1719,34 @@ async function discoverMeowAudio(
     }
   };
 
-  const firstPass = await Promise.all(MEOWTV_SERVERS.map(fetchOption));
+  const start = Date.now();
+  const deadline = start + MEOWTV_DISCOVERY_BUDGET_MS;
+  // Give the parallel first pass most of the budget, leaving a short window
+  // to retry a missed server one at a time with a fresh ticket.
+  const firstDeadline = start + Math.round(MEOWTV_DISCOVERY_BUDGET_MS * 0.6);
+  const firstPass = await Promise.all(
+    MEOWTV_SERVERS.map((server) =>
+      settleBefore(fetchOption(server), firstDeadline, null)
+    )
+  );
   const options = firstPass.filter(
     (option): option is AudioOption => Boolean(option)
   );
   let failures = 0;
-  // Retry missed servers one at a time with fresh tickets; firing a second
-  // wave in parallel with the first overloads the ticket/decrypt services.
+  // Retry missed servers one at a time with fresh tickets while there is time
+  // left, rather than firing a second wave that overloads the ticket/decrypt
+  // services or stretches the response past the menu timeout.
   for (let index = 0; index < MEOWTV_SERVERS.length; index += 1) {
     if (firstPass[index]) continue;
-    const retry = await fetchOption(MEOWTV_SERVERS[index]);
+    if (deadline - Date.now() < 1000) {
+      failures += 1;
+      continue;
+    }
+    const retry = await settleBefore(
+      fetchOption(MEOWTV_SERVERS[index]),
+      deadline,
+      null
+    );
     if (retry) options.push(retry);
     else failures += 1;
   }
@@ -1643,10 +1894,18 @@ async function getExternalSubtitles(
       if (!norm.code) continue;
       const grade = Number(item?.g ?? item?.grade ?? 0) || 0;
       const encoding = String(item?.SubEncoding || "");
-      const score =
+      const metaText = `${item?.subtitleFileName || ""} ${
+        item?.movieReleaseName || ""
+      }`.toLowerCase();
+      let score =
         grade * 10 +
-        (/utf-?8/i.test(encoding) ? 5 : 0) +
+        (/utf-?8/i.test(encoding) ? 8 : 0) +
         (item?.m === "i" ? 1 : 0);
+      // Prefer complete standard subtitles over forced/SDH/cam variants when
+      // both exist for the same language.
+      if (/forced/.test(metaText)) score -= 30;
+      if (/\bsdh\b|\[sdh\]|\.sdh\b/.test(metaText)) score -= 3;
+      if (/\b(cam|hdcam|ts|telesync)\b/.test(metaText)) score -= 20;
       const existing = best.get(norm.code);
       if (!existing || score > existing.score) {
         best.set(norm.code, { item, score });
@@ -1687,12 +1946,16 @@ function mergeSubtitles(
   const seen = new Set<string>();
   const merged: SubtitleTrack[] = [];
 
-  for (const subtitle of providerSubtitles) {
+  // OpenSubtitles tracks are complete UTF-8 files served through our proxy
+  // and are usually better synced than provider-embedded HLS subtitle packs,
+  // so prefer them per language and keep provider tracks only as fallback.
+  for (const subtitle of externalSubtitles) {
     const norm = normalizeLanguage(subtitle.language || subtitle.label);
-    if (norm.code) seen.add(norm.code);
+    if (!norm.code || seen.has(norm.code)) continue;
+    seen.add(norm.code);
     merged.push(subtitle);
   }
-  for (const subtitle of externalSubtitles) {
+  for (const subtitle of providerSubtitles) {
     const norm = normalizeLanguage(subtitle.language || subtitle.label);
     if (!norm.code || seen.has(norm.code)) continue;
     seen.add(norm.code);
@@ -1828,7 +2091,7 @@ export async function discoverAudioOptions(
   season?: string,
   episode?: string,
   scope?: { only?: string; exclude?: string[]; refresh?: boolean }
-): Promise<AudioOption[]> {
+): Promise<AudioDiscoveryResult> {
   const only = scope?.only?.trim().toLowerCase() || "";
   const excluded = new Set(
     (scope?.exclude || []).map((value) => value.trim().toLowerCase()).filter(Boolean)
@@ -1914,12 +2177,16 @@ export async function discoverAudioOptions(
     // stick around for the full TTL, otherwise a single blip hides that
     // provider's languages for minutes.
     const shouldCacheBriefly = hadFailure || options.length === 0;
+    const result: AudioDiscoveryResult = {
+      options,
+      complete: !shouldCacheBriefly,
+    };
     audioDiscoveryCache.set(key, {
-      value: options,
+      value: result,
       expiresAt:
         Date.now() + (shouldCacheBriefly ? 20_000 : AUDIO_DISCOVERY_TTL_MS),
     });
-    return options;
+    return result;
   })().finally(() => {
     audioDiscoveryInFlight.delete(key);
   });
